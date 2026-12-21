@@ -1,0 +1,2749 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>한국과학기술고등학교 공기업반 올인원 포털</title>
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+    body { font-family: 'Inter', 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900 min-h-screen flex flex-col">
+
+  <!-- 앱 루트 컨테이너 -->
+  <div id="app" class="flex-1 flex flex-col"></div>
+
+  <!-- 토스트 알림 -->
+  <div id="toast" class="hidden fixed bottom-5 right-5 z-50 bg-slate-900 text-white text-xs sm:text-sm px-4 py-2.5 rounded-xl shadow-lg"></div>
+
+  <!-- 이미지 확대 모달 -->
+  <div id="imgModal" class="hidden fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+    <div class="max-w-2xl w-full bg-white rounded-2xl p-3">
+      <img id="imgModalTarget" src="" alt="인증 사진 확대" class="w-full max-h-[80vh] object-contain rounded-xl" />
+      <button onclick="closeImgModal()" class="mt-3 w-full py-2 rounded-xl bg-slate-900 text-white text-sm font-semibold">닫기</button>
+    </div>
+  </div>
+
+  <!-- 확인 모달 (자기소개서 수정/삭제 재확인) -->
+  <div id="confirmModal" class="hidden fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+    <div class="max-w-sm w-full bg-white rounded-2xl p-5 shadow-2xl space-y-4">
+      <div class="space-y-1">
+        <h3 id="confirmModalTitle" class="text-base font-bold text-slate-900">확인</h3>
+        <p id="confirmModalMessage" class="text-xs sm:text-sm text-slate-600 leading-relaxed"></p>
+      </div>
+      <div class="flex gap-2 justify-end">
+        <button type="button" onclick="closeConfirmModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-slate-50">취소</button>
+        <button type="button" id="confirmModalOkBtn" onclick="executeConfirmAction()" class="px-4 py-2 rounded-xl bg-blue-900 text-white text-xs font-semibold hover:bg-blue-800">확인</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 실시간 공유 연동 모듈 -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getDatabase, ref, set, onValue } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-database.js";
+
+    let rtdb = null;
+    let sharedRef = null;
+    let isRemoteUpdate = false;
+
+    window.__cloudSync = {
+      status: 'connecting', // 'connecting' | 'connected' | 'offline'
+      errorMsg: '',
+      init() {
+        try {
+          const MY_FIREBASE_CONFIG = {
+            apiKey: "AIzaSyCO9ZhrrQlTrFfpOanxzioc902KRYDggtU",
+            authDomain: "ksth-portal.firebaseapp.com",
+            databaseURL: "https://ksth-portal-default-rtdb.firebaseio.com",
+            projectId: "ksth-portal",
+            storageBucket: "ksth-portal.firebasestorage.app",
+            messagingSenderId: "77442915659",
+            appId: "1:77442915659:web:dff058bf3d7bb3350d5cce"
+          };
+          const app = initializeApp(MY_FIREBASE_CONFIG);
+          rtdb = getDatabase(app);
+          sharedRef = ref(rtdb, 'ksth_portal/shared_store');
+
+          onValue(
+            sharedRef,
+            (snap) => {
+              this.status = 'connected';
+              this.errorMsg = '';
+              if (snap.exists()) {
+                const data = snap.val();
+                if (data && data.payload) {
+                  try {
+                    const parsed = JSON.parse(data.payload);
+                    const localStore = typeof window.getStoreForSync === 'function' ? window.getStoreForSync() : {};
+                    const mergedDeleted = Array.from(new Set([
+                      ...(Array.isArray(parsed.deletedIds) ? parsed.deletedIds : []),
+                      ...(Array.isArray(localStore.deletedIds) ? localStore.deletedIds : []),
+                    ]));
+                    const delSet = new Set(mergedDeleted);
+                    const keep = (arr) => (Array.isArray(arr) ? arr.filter((x) => !x || !x.id || !delSet.has(x.id)) : []);
+                    const merged = {
+                      students: (Array.isArray(parsed.students) ? parsed.students : [])
+                        .filter((st) => st && !delSet.has(st.key))
+                        .map((st) => ({
+                          ...st,
+                          certificates: keep(st.certificates),
+                          essays: keep(st.essays),
+                          attempts: keep(st.attempts),
+                        })),
+                      notices: keep(parsed.notices),
+                      dailyLogs: keep(parsed.dailyLogs),
+                      applications: keep(parsed.applications),
+                      jobs: keep(parsed.jobs).filter((j) => !j.isSample),
+                      deletedIds: mergedDeleted,
+                    };
+                    isRemoteUpdate = true;
+                    window.applyRemoteStore(merged);
+                    isRemoteUpdate = false;
+                  } catch (err) {
+                    console.error('공유 데이터 파싱 오류:', err);
+                  }
+                }
+              } else {
+                // 최초 실행 시 현재 상태를 Realtime Database에 업로드
+                this.push(window.getStoreForSync());
+              }
+              if (typeof window.updateSyncBadge === 'function') window.updateSyncBadge();
+            },
+            (err) => {
+              console.error('실시간 연동 오류:', err);
+              this.status = 'offline';
+              this.errorMsg = err?.code || err?.message || 'RTDB 오류';
+              if (typeof window.updateSyncBadge === 'function') window.updateSyncBadge();
+            }
+          );
+        } catch (e) {
+          console.error('클라우드 연동 초기화 실패:', e);
+          this.status = 'offline';
+          this.errorMsg = e?.code || e?.message || '초기화 실패';
+          if (typeof window.updateSyncBadge === 'function') window.updateSyncBadge();
+        }
+      },
+      async push(storeData) {
+        if (!sharedRef || isRemoteUpdate) return false;
+        try {
+          let payload = JSON.stringify(storeData);
+          if (payload.length > 2000000) {
+            const lightStore = {
+              ...storeData,
+              dailyLogs: (storeData.dailyLogs || []).map((l) => ({ ...l, imageData: '', images: [] })),
+            };
+            payload = JSON.stringify(lightStore);
+          }
+          await set(sharedRef, {
+            payload,
+            updatedAt: new Date().toISOString(),
+          });
+          return true;
+        } catch (e) {
+          console.error('공유 데이터 저장 실패:', e);
+          if (typeof window.showToast === 'function') {
+            window.showToast('클라우드 저장 실패: ' + (e?.code || e?.message || '권한/용량 오류'));
+          }
+          return false;
+        }
+      },
+      async forceUpload() {
+        if (!sharedRef) {
+          if (typeof window.showToast === 'function') {
+            window.showToast('⚠️ 아직 클라우드와 연결되지 않았습니다.');
+          }
+          return;
+        }
+        if (typeof window.showToast === 'function') {
+          window.showToast('⏳ 클라우드로 업로드 중...');
+        }
+        const ok = await this.push(window.getStoreForSync());
+        if (ok && typeof window.showToast === 'function') {
+          window.showToast('✅ 내 화면의 모든 자료를 클라우드(서버)에 업로드했습니다!');
+        } else if (!ok && typeof window.showToast === 'function') {
+          window.showToast('❌ 업로드 실패: Realtime Database 상태를 확인해 주세요.');
+        }
+      },
+    };
+
+    window.__cloudSync.init();
+  </script>
+
+  <script>
+    // ==============================
+    // 상수 및 초기 데이터
+    // ==============================
+    const STORAGE_KEY = 'ksth_public_corp_portal_v2';
+    const DELETED_IDS_KEY = 'ksth_deleted_ids_v1';
+
+    function loadDeletedIds() {
+      try {
+        const raw = localStorage.getItem(DELETED_IDS_KEY);
+        const arr = raw ? JSON.parse(raw) : [];
+        return Array.isArray(arr) ? arr : [];
+      } catch {
+        return [];
+      }
+    }
+
+    function saveDeletedIds(ids) {
+      try {
+        localStorage.setItem(DELETED_IDS_KEY, JSON.stringify(Array.from(new Set(ids || []))));
+      } catch {}
+    }
+
+    const STUDY_AREAS = [
+      '한능검',
+      '자격증',
+      '자소서·NCS',
+      '기타',
+    ];
+
+    const INITIAL_NOTICES = [
+      {
+        id: 'n1',
+        title: '2월 한능검 심화 2급 이상 목표 겨울방학 루틴 안내',
+        content: '매일 최소 40~60분 기출·오답 학습 후 [일일학습 인증] 탭에 인증샷과 내용을 올려주세요.',
+        date: '2026-12-20',
+      },
+      {
+        id: 'n2',
+        title: '공기업반 자소서 1차 첨삭 일정 공지',
+        content: '[자격증·자소서] 탭에 지원 동기 및 직무 역량 초안을 저장하면 순차적으로 피드백을 남깁니다.',
+        date: '2026-12-18',
+      },
+    ];
+
+    const ERAS = ['선사·고조선', '삼국', '남북국', '고려', '조선 전기', '조선 후기', '근대', '현대'];
+
+    const PUBLIC_JOBS = [
+      {
+        id: 'j1',
+        company: '한국전력공사',
+        title: '배전·송변전·사무 (고졸 채용형 인턴)',
+        category: '에너지',
+        region: '전국(나주 본사)',
+        deadline: '',
+        url: 'https://recruit.kepco.co.kr/',
+        tags: ['전기·전자', '고졸전형', '한능검 우대'],
+        majors: ['전기', '전자', '기계'],
+        certs: ['전기기능사', '전기산업기사', '한국사', '한능검', '컴퓨터활용능력', '컴활'],
+      },
+      {
+        id: 'j2',
+        company: '한국수력원자력(한수원)',
+        title: '발전·기계·전기·계측제어 (고졸)',
+        category: '에너지',
+        region: '전국(경주 본사)',
+        deadline: '',
+        url: 'https://www.khnp.co.kr/recruit/',
+        tags: ['기계', '전기·전자', '고졸전형'],
+        majors: ['기계', '전기', '전자', '통신'],
+        certs: ['전기기능사', '기계정비기능사', '전자기능사', '한국사', '한능검'],
+      },
+      {
+        id: 'j3',
+        company: '한국철도공사(코레일)',
+        title: '차량·전기통신·운전 (고졸 제한경쟁)',
+        category: '교통·물류',
+        region: '전국 권역별',
+        deadline: '',
+        url: 'https://info.korail.com/info/index.do',
+        tags: ['기계', '전기·전자', '고졸전형'],
+        majors: ['전기', '전자', '통신', '기계', '차량'],
+        certs: ['전기기능사', '전자기능사', '철도', '컴활', '정보처리기능사', '한국사', '한능검'],
+      },
+      {
+        id: 'j4',
+        company: '한국수자원공사(K-water)',
+        title: '기계·전기·전자통신 운영 (고졸 제한경쟁)',
+        category: '환경·인프라',
+        region: '대전/전국',
+        deadline: '',
+        url: 'https://www.kwater.or.kr/',
+        tags: ['기계', '전기·전자', '고졸전형'],
+        majors: ['기계', '전기', '전자', '토목', '환경'],
+        certs: ['전기기능사', '기계', '전자기능사', '한국사', '한능검', '컴활'],
+      },
+      {
+        id: 'j5',
+        company: '한국가스공사',
+        title: '기계·전기·계전·설비운영 (고졸)',
+        category: '에너지',
+        region: '대구/전국',
+        deadline: '',
+        url: 'https://www.kogas.or.kr/',
+        tags: ['기계', '전기·전자', '고졸전형'],
+        majors: ['기계', '전기', '전자', '가스', '안전'],
+        certs: ['전기기능사', '가스기능사', '위험물기능사', '한국사', '한능검'],
+      },
+      {
+        id: 'j6',
+        company: '한국도로공사',
+        title: '기계·전기·정보통신 (특성화고/고졸)',
+        category: '교통·물류',
+        region: '김천/전국',
+        deadline: '',
+        url: 'https://www.ex.co.kr/',
+        tags: ['기계', '전기·전자', '특성화고'],
+        majors: ['전기', '전자', '통신', '기계', '토목'],
+        certs: ['전기기능사', '전자기능사', '정보처리기능사', '한국사', '한능검', '컴활'],
+      },
+      {
+        id: 'j7',
+        company: '한국남동·중부·서부·남부·동서발전(발전5사)',
+        title: '기계·전기·전자·제어 (고졸 채용형 인턴)',
+        category: '에너지',
+        region: '전국 발전본부',
+        deadline: '',
+        url: 'https://job.alio.go.kr/recruit.do',
+        tags: ['기계', '전기·전자', '발전공기업'],
+        majors: ['기계', '전기', '전자'],
+        certs: ['전기기능사', '기계정비기능사', '전자기능사', '한국사', '한능검'],
+      },
+      {
+        id: 'j8',
+        company: '한국전기안전공사 / 한국가스안전공사',
+        title: '전기·기계 기술직·점검직 (고졸)',
+        category: '에너지',
+        region: '전국',
+        deadline: '',
+        url: 'https://www.kesco.or.kr/',
+        tags: ['기계', '전기·전자', '안전점검'],
+        majors: ['전기', '전자', '기계', '가스'],
+        certs: ['전기기능사', '가스기능사', '산업안전', '한국사', '한능검'],
+      },
+    ];
+
+    function calculateJobMatch(job, student) {
+      if (!student) return { score: 0, matchedMajors: [], matchedCerts: [] };
+      const major = (student.major || '').trim();
+      const matchedMajors = major ? job.majors.filter((m) => major.includes(m) || m.includes(major)) : [];
+      const activeCerts = (student.certificates || []).filter((c) => c.status === '취득완료');
+      const matchedCerts = [];
+      job.certs.forEach((req) => {
+        const found = activeCerts.find((c) => c.name.includes(req) || req.includes(c.name));
+        if (found && !matchedCerts.includes(found.name)) matchedCerts.push(found.name);
+      });
+      const majorScore = matchedMajors.length > 0 ? 45 : 0;
+      const certScore = Math.min(55, matchedCerts.length * 25);
+      return { score: Math.min(100, majorScore + certScore), matchedMajors, matchedCerts };
+    }
+
+    function buildStudyGuide(eraWrongCounts) {
+      const guideMap = {
+        '근대': '개항~항일 무장투쟁 타임라인과 사료 핵심 키워드(조약·단체명)를 먼저 고정하세요.',
+        '현대': '광복 이후 정권별 핵심 사건·헌법 개정·남북 합의 순서를 3줄씩 압축 정리하세요.',
+        '조선 후기': '영·정조 탕평책, 수취제도(영정·대동·균역법), 실학자 저서를 세트로 묶어 복습하세요.',
+        '고려': '무신정변, 대몽 항쟁, 공민왕의 반원 자주 개혁, 화폐·경제 제도를 집중 점검하세요.',
+        '조선 전기': '세종 업적, 삼사·의정부 등 중앙 통치 기구 기능을 도표로 대조하세요.',
+        '남북국': '통일 신라 민정문서·불교 유산, 발해 선왕·3성 6부 특징만 빠르게 확인하세요.',
+        '삼국': '광개토대왕·장수왕·성왕 등 전성기 왕별 영토 변화와 유물을 연결하세요.',
+        '선사·고조선': '신석기·청동기 대표 토기와 도구를 1장 비교표로 정리하세요.',
+      };
+      const sorted = Object.entries(eraWrongCounts || {}).filter(([, c]) => c > 0).sort((a, b) => b[1] - a[1]);
+      if (sorted.length === 0) {
+        return [{ priority: '완벽', title: '전 영역 정답 달성!', desc: '실전 모의고사 시간을 재며 1급(80점 이상) 안정권을 유지하세요.' }];
+      }
+      return sorted.slice(0, 3).map(([era, count], idx) => ({
+        priority: `${idx + 1}순위`,
+        title: `${era} 집중 보완 (오답 ${count}문항)`,
+        desc: guideMap[era] || `${era} 기출 오답 키워드를 정리하고 반복 회독하세요.`,
+      }));
+    }
+
+    // ==============================
+    // 전역 상태 관리 및 핵심 헬퍼
+    // ==============================
+    let memoryStoreFallback = null;
+    let pendingConfirmAction = null;
+
+    function getCurrentStudent() {
+      if (!state.currentUser || state.currentUser.role !== 'student') return null;
+      return state.store.students.find((s) => s.key === state.currentUser.key) || null;
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      if (!el) return;
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => {
+        el.classList.add('hidden');
+      }, 3000);
+    }
+
+    function openImgModal(src) {
+      const modal = document.getElementById('imgModal');
+      const target = document.getElementById('imgModalTarget');
+      if (modal && target) {
+        target.src = src;
+        modal.classList.remove('hidden');
+      }
+    }
+
+    function closeImgModal() {
+      const modal = document.getElementById('imgModal');
+      if (modal) modal.classList.add('hidden');
+    }
+
+    function openConfirmModal(title, message, onConfirm, okLabel = '확인', okClass = 'bg-blue-900 hover:bg-blue-800') {
+      const modal = document.getElementById('confirmModal');
+      const titleEl = document.getElementById('confirmModalTitle');
+      const msgEl = document.getElementById('confirmModalMessage');
+      const okBtn = document.getElementById('confirmModalOkBtn');
+      if (!modal) return;
+      if (titleEl) titleEl.textContent = title;
+      if (msgEl) msgEl.textContent = message;
+      if (okBtn) {
+        okBtn.textContent = okLabel;
+        okBtn.className = `px-4 py-2 rounded-xl text-white text-xs font-semibold ${okClass}`;
+      }
+      pendingConfirmAction = onConfirm;
+      modal.classList.remove('hidden');
+    }
+
+    function closeConfirmModal() {
+      const modal = document.getElementById('confirmModal');
+      if (modal) modal.classList.add('hidden');
+      pendingConfirmAction = null;
+    }
+
+    function executeConfirmAction() {
+      const fn = pendingConfirmAction;
+      closeConfirmModal();
+      if (typeof fn === 'function') fn();
+    }
+
+    function loadStore() {
+      const localDeleted = loadDeletedIds();
+      const delSet = new Set(localDeleted);
+      const keep = (arr) => (Array.isArray(arr) ? arr.filter((x) => !x || !x.id || !delSet.has(x.id)) : []);
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) {
+          return memoryStoreFallback || {
+            students: [],
+            notices: keep(INITIAL_NOTICES.map((n) => ({ ...n }))),
+            dailyLogs: [],
+            applications: [],
+            jobs: [],
+            deletedIds: localDeleted,
+          };
+        }
+        const parsed = JSON.parse(raw);
+        const mergedDeleted = Array.from(new Set([
+          ...localDeleted,
+          ...(Array.isArray(parsed.deletedIds) ? parsed.deletedIds : []),
+        ]));
+        const mSet = new Set(mergedDeleted);
+        const keepMerged = (arr) => (Array.isArray(arr) ? arr.filter((x) => !x || !x.id || !mSet.has(x.id)) : []);
+        return {
+          students: (Array.isArray(parsed.students) ? parsed.students : [])
+            .filter((st) => st && !mSet.has(st.key))
+            .map((st) => ({
+              ...st,
+              certificates: keepMerged(st.certificates),
+              essays: keepMerged(st.essays),
+              attempts: keepMerged(st.attempts),
+            })),
+          notices: keepMerged(Array.isArray(parsed.notices) ? parsed.notices : INITIAL_NOTICES.map((n) => ({ ...n }))),
+          dailyLogs: keepMerged(parsed.dailyLogs),
+          applications: keepMerged(parsed.applications),
+          jobs: keepMerged(parsed.jobs).filter((j) => !j.isSample),
+          deletedIds: mergedDeleted,
+        };
+      } catch {
+        return memoryStoreFallback || {
+          students: [],
+          notices: keep(INITIAL_NOTICES.map((n) => ({ ...n }))),
+          dailyLogs: [],
+          applications: [],
+          jobs: [],
+          deletedIds: localDeleted,
+        };
+      }
+    }
+
+    function markDeletedId(id) {
+      if (!id) return;
+      const merged = Array.from(new Set([
+        ...loadDeletedIds(),
+        ...(Array.isArray(state.store.deletedIds) ? state.store.deletedIds : []),
+        id,
+      ]));
+      state.store.deletedIds = merged;
+      saveDeletedIds(merged);
+    }
+
+    function saveStore() {
+      memoryStoreFallback = state.store;
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state.store));
+      } catch {
+        showToast('브라우저 저장 공간이 부족하거나 제한되어 임시 메모리에만 유지됩니다.');
+      }
+      if (window.__cloudSync && typeof window.__cloudSync.push === 'function') {
+        window.__cloudSync.push(state.store);
+      }
+    }
+
+    window.getStoreForSync = function () {
+      return state.store;
+    };
+
+    let state = {
+      store: loadStore(),
+      currentUser: null,
+      activeTab: 'dashboard',
+      adminModeLogin: false,
+      adminSubTab: 'students',
+      selectedStudentKey: '',
+      showAllNotices: false,
+      showMatchInfo: false,
+      tempImageData: '',
+      tempImages: [],
+      editingEssayId: '',
+      editingAppId: '',
+      editingNoticeId: '',
+      editingJobId: '',
+      editingLogId: '',
+      editingAdminCert: null,
+      editingAdminEssay: null,
+      jobCategory: '전체',
+      jobQuery: '',
+      logFilterName: '',
+      logFilterStatus: '전체',
+      logFilterDate: '',
+      adminAppFilterName: '',
+      adminAppFilterResult: '전체',
+      adminPortfolioQuery: '',
+    };
+
+    window.applyRemoteStore = function (remote) {
+      if (!remote || typeof remote !== 'object') return;
+      const mergedDeleted = Array.from(new Set([
+        ...loadDeletedIds(),
+        ...(Array.isArray(state.store?.deletedIds) ? state.store.deletedIds : []),
+        ...(Array.isArray(remote.deletedIds) ? remote.deletedIds : []),
+      ]));
+      saveDeletedIds(mergedDeleted);
+      const delSet = new Set(mergedDeleted);
+      const keep = (arr) => (Array.isArray(arr) ? arr.filter((x) => !x || !x.id || !delSet.has(x.id)) : []);
+      state.store = {
+        students: (Array.isArray(remote.students) ? remote.students : [])
+          .filter((st) => st && !delSet.has(st.key))
+          .map((st) => ({
+            ...st,
+            certificates: keep(st.certificates),
+            essays: keep(st.essays),
+            attempts: keep(st.attempts),
+          })),
+        notices: keep(remote.notices),
+        dailyLogs: keep(remote.dailyLogs),
+        applications: keep(remote.applications),
+        jobs: keep(remote.jobs).filter((j) => !j.isSample),
+        deletedIds: mergedDeleted,
+      };
+      memoryStoreFallback = state.store;
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state.store));
+      } catch {}
+      // 검색창 포커스를 유지한 채 화면 갱신
+      const activeEl = document.activeElement;
+      const isTyping = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
+      if (!isTyping) {
+        render();
+      }
+    };
+
+    window.updateSyncBadge = function () {
+      const badge = document.getElementById('syncStatusBadge');
+      if (!badge || !window.__cloudSync) return;
+      const st = window.__cloudSync.status;
+      if (st === 'connected') {
+        badge.textContent = '● 실시간 공유 연동됨';
+        badge.className = 'text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 whitespace-nowrap';
+      } else if (st === 'connecting') {
+        badge.textContent = '● 연동 연결 중...';
+        badge.className = 'text-[11px] font-bold px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 whitespace-nowrap';
+      } else {
+        const err = window.__cloudSync.errorMsg ? ` (${window.__cloudSync.errorMsg})` : '';
+        badge.textContent = `● 로컬 모드${err}`;
+        badge.title = window.__cloudSync.errorMsg || '';
+        badge.className = 'text-[11px] font-bold px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 whitespace-nowrap';
+      }
+    };
+
+    // ==============================
+    // 학생 기능 핸들러 (일일학습 · 자격증 · 자소서 · 한능검 · 지원현황)
+    // ==============================
+    function renderDailyPreviewGallery() {
+      const previewBox = document.getElementById('dailyImgPreviewWrap');
+      if (!previewBox) return;
+      const imgs = Array.isArray(state.tempImages) ? state.tempImages : [];
+      if (imgs.length === 0) {
+        previewBox.innerHTML = '';
+        previewBox.classList.add('hidden');
+        return;
+      }
+      previewBox.classList.remove('hidden');
+      previewBox.innerHTML = `
+        <div class="flex items-center justify-between mb-1.5">
+          <span class="text-[11px] font-bold text-slate-600">선택된 사진 (${imgs.length}/10장)</span>
+          <button type="button" onclick="clearTempImages()" class="text-[11px] text-rose-600 font-semibold hover:underline">전체 삭제</button>
+        </div>
+        <div class="grid grid-cols-3 gap-2">
+          ${imgs.map((src, idx) => `
+            <div class="relative group rounded-xl overflow-hidden border border-slate-200 aspect-square bg-slate-100">
+              <img src="${src}" onclick="openImgModal('${src}')" alt="미리보기 ${idx + 1}" class="w-full h-full object-cover cursor-pointer" />
+              <button type="button" onclick="removeTempImage(${idx})" class="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/70 text-white text-[11px] font-bold flex items-center justify-center hover:bg-rose-600">×</button>
+            </div>
+          `).join('')}
+        </div>
+      `;
+    }
+
+    function removeTempImage(idx) {
+      state.tempImages = (state.tempImages || []).filter((_, i) => i !== idx);
+      state.tempImageData = state.tempImages[0] || '';
+      renderDailyPreviewGallery();
+    }
+
+    function clearTempImages() {
+      state.tempImages = [];
+      state.tempImageData = '';
+      const inputEl = document.getElementById('dailyImgInput');
+      if (inputEl) inputEl.value = '';
+      renderDailyPreviewGallery();
+    }
+
+    function compressImageFile(file, maxW = 720, quality = 0.68) {
+      return new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = (evt) => {
+          const img = new Image();
+          img.onload = () => {
+            const canvas = document.createElement('canvas');
+            const scale = Math.min(1, maxW / img.width);
+            canvas.width = Math.max(1, Math.round(img.width * scale));
+            canvas.height = Math.max(1, Math.round(img.height * scale));
+            canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+            resolve(canvas.toDataURL('image/jpeg', quality));
+          };
+          img.onerror = () => resolve('');
+          img.src = evt.target.result;
+        };
+        reader.onerror = () => resolve('');
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function handleImageFile(e) {
+      const files = Array.from(e.target.files || []);
+      if (files.length === 0) return;
+
+      const current = Array.isArray(state.tempImages) ? [...state.tempImages] : [];
+      const remaining = 10 - current.length;
+      if (remaining <= 0) {
+        showToast('사진은 최대 10장까지만 첨부할 수 있습니다.');
+        e.target.value = '';
+        return;
+      }
+
+      const targets = files.slice(0, remaining);
+      if (files.length > remaining) {
+        showToast(`최대 10장까지만 가능하여 ${remaining}장만 추가됩니다.`);
+      }
+
+      const compressed = await Promise.all(targets.map((f) => compressImageFile(f)));
+      state.tempImages = [...current, ...compressed.filter(Boolean)].slice(0, 10);
+      state.tempImageData = state.tempImages[0] || '';
+      e.target.value = '';
+      renderDailyPreviewGallery();
+    }
+
+    function getLogImages(log) {
+      if (Array.isArray(log?.images) && log.images.length > 0) return log.images.slice(0, 10);
+      if (log?.imageData) return [log.imageData];
+      return [];
+    }
+
+    function renderLogImagesHtml(log, compact = false) {
+      const imgs = getLogImages(log);
+      if (imgs.length === 0) return '';
+      const maxH = compact ? 'max-h-36' : 'max-h-44';
+      return `
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1">
+          ${imgs.map((src, idx) => `
+            <img src="${src}" onclick="openImgModal('${src}')" alt="인증 사진 ${idx + 1}" class="rounded-xl ${maxH} w-full object-cover border cursor-pointer" />
+          `).join('')}
+        </div>
+      `;
+    }
+
+    function handleSaveDailyLog(e) {
+      e.preventDefault();
+      const s = getCurrentStudent();
+      if (!s) return;
+      const date = document.getElementById('dailyDate')?.value || new Date().toISOString().slice(0, 10);
+      const area = document.getElementById('dailyArea')?.value || STUDY_AREAS[0];
+      const minutes = Math.max(0, Number(document.getElementById('dailyMinutes')?.value) || 0);
+      const amount = (document.getElementById('dailyAmount')?.value || '').trim();
+      const memo = (document.getElementById('dailyMemo')?.value || '').trim();
+      if (!amount) return showToast('오늘 학습량/범위를 입력해 주세요.');
+      const images = (Array.isArray(state.tempImages) ? state.tempImages : []).slice(0, 10);
+      state.store.dailyLogs.unshift({
+        id: 'log_' + Date.now(),
+        studentKey: s.key,
+        studentName: s.name,
+        school: s.school,
+        date,
+        area,
+        minutes,
+        amount,
+        memo,
+        imageData: images[0] || '',
+        images,
+        verified: false,
+        teacherNote: '',
+      });
+      state.tempImageData = '';
+      state.tempImages = [];
+      saveStore();
+      showToast('일일학습 인증이 저장되었습니다.');
+      render();
+    }
+
+    function handleAddCert(e) {
+      e.preventDefault();
+      const s = getCurrentStudent();
+      if (!s) return;
+      const name = (document.getElementById('certName')?.value || '').trim();
+      const date = document.getElementById('certDate')?.value || '';
+      const status = document.getElementById('certStatus')?.value || '취득완료';
+      if (!name) return showToast('자격증명을 입력해 주세요.');
+      s.certificates = s.certificates || [];
+      s.certificates.push({ id: 'c_' + Date.now(), name, date, status });
+      saveStore();
+      showToast('자격증이 등록되었습니다.');
+      render();
+    }
+
+    function deleteCert(id) {
+      const s = getCurrentStudent();
+      if (!s) return;
+      markDeletedId(id);
+      s.certificates = (s.certificates || []).filter((c) => c.id !== id);
+      saveStore();
+      render();
+    }
+
+    function handleAddEssay(e) {
+      e.preventDefault();
+      const s = getCurrentStudent();
+      if (!s) return;
+      const title = (document.getElementById('essayTitle')?.value || '').trim();
+      const content = (document.getElementById('essayContent')?.value || '').trim();
+      if (!title || !content) return showToast('제목과 내용을 모두 입력해 주세요.');
+      s.essays = s.essays || [];
+      if (state.editingEssayId) {
+        openConfirmModal(
+          '자기소개서 수정 확인',
+          `"${title}" 내용으로 기존 자기소개서를 덮어쓰시겠습니까?`,
+          () => {
+            const target = s.essays.find((x) => x.id === state.editingEssayId);
+            if (target) {
+              target.title = title;
+              target.content = content;
+              target.updatedAt = new Date().toISOString().slice(0, 10);
+            }
+            state.editingEssayId = '';
+            saveStore();
+            showToast('자기소개서가 수정되었습니다.');
+            render();
+          },
+          '수정 저장',
+          'bg-emerald-700 hover:bg-emerald-600'
+        );
+      } else {
+        s.essays.unshift({
+          id: 'e_' + Date.now(),
+          title,
+          content,
+          updatedAt: new Date().toISOString().slice(0, 10),
+        });
+        saveStore();
+        showToast('자기소개서가 저장되었습니다.');
+        render();
+      }
+    }
+
+    function startEditEssay(id) {
+      state.editingEssayId = id;
+      render();
+      document.getElementById('essayTitle')?.focus();
+    }
+
+    function cancelEditEssay() {
+      state.editingEssayId = '';
+      render();
+    }
+
+    function deleteEssay(id) {
+      const s = getCurrentStudent();
+      if (!s) return;
+      const target = (s.essays || []).find((x) => x.id === id);
+      if (!target) return;
+      openConfirmModal(
+        '자기소개서 삭제 확인',
+        `"${target.title}" 자기소개서를 삭제하시겠습니까? 삭제 후 복구할 수 없습니다.`,
+        () => {
+          markDeletedId(id);
+          s.essays = s.essays.filter((x) => x.id !== id);
+          if (state.editingEssayId === id) state.editingEssayId = '';
+          saveStore();
+          showToast('자기소개서가 삭제되었습니다.');
+          render();
+        },
+        '삭제',
+        'bg-rose-600 hover:bg-rose-500'
+      );
+    }
+
+    function handleSaveExternalResult(e) {
+      e.preventDefault();
+      const s = getCurrentStudent();
+      if (!s) return;
+      const examTitle = (document.getElementById('extTitle')?.value || '').trim() || '한능검 기출';
+      const total = Math.max(1, Number(document.getElementById('extTotal')?.value) || 50);
+      const correct = Math.min(total, Math.max(0, Number(document.getElementById('extCorrect')?.value) || 0));
+      const rate = Math.round((correct / total) * 100);
+      const eraWrongCounts = {};
+      ERAS.forEach((era) => {
+        eraWrongCounts[era] = Math.max(0, Number(document.getElementById(`extEra_${era}`)?.value) || 0);
+      });
+      s.attempts = s.attempts || [];
+      s.attempts.push({
+        id: 'att_' + Date.now(),
+        date: new Date().toISOString().slice(0, 10),
+        examTitle,
+        correct,
+        total,
+        rate,
+        eraWrongCounts,
+      });
+      saveStore();
+      showToast(`기출 결과가 저장되었습니다! (${correct}/${total}, ${rate}%)`);
+      render();
+    }
+
+    function toggleBookmark(jobId) {
+      const s = getCurrentStudent();
+      if (!s) return;
+      s.bookmarks = s.bookmarks || [];
+      if (s.bookmarks.includes(jobId)) {
+        s.bookmarks = s.bookmarks.filter((id) => id !== jobId);
+      } else {
+        s.bookmarks.push(jobId);
+      }
+      saveStore();
+      render();
+    }
+
+    function handleSaveApplication(e) {
+      e.preventDefault();
+      const s = getCurrentStudent();
+      if (!s) return;
+      const company = (document.getElementById('appCompany')?.value || '').trim();
+      const role = (document.getElementById('appRole')?.value || '').trim();
+      const stage = document.getElementById('appStage')?.value || '서류전형';
+      const result = document.getElementById('appResult')?.value || '진행중';
+      const date = document.getElementById('appDate')?.value || new Date().toISOString().slice(0, 10);
+      const memo = (document.getElementById('appMemo')?.value || '').trim();
+      if (!company) return showToast('지원 기업명을 입력해 주세요.');
+      state.store.applications = state.store.applications || [];
+      if (state.editingAppId) {
+        const target = state.store.applications.find((a) => a.id === state.editingAppId);
+        if (target) {
+          Object.assign(target, { company, role, stage, result, date, memo });
+        }
+        state.editingAppId = '';
+        showToast('지원 현황이 수정되었습니다.');
+      } else {
+        state.store.applications.unshift({
+          id: 'app_' + Date.now(),
+          studentKey: s.key,
+          studentName: s.name,
+          uniqueId: s.uniqueId || '',
+          company,
+          role,
+          stage,
+          result,
+          date,
+          memo,
+        });
+        showToast('지원 현황이 등록되었습니다.');
+      }
+      saveStore();
+      render();
+    }
+
+    function startEditApp(id) {
+      state.editingAppId = id;
+      render();
+      document.getElementById('appCompany')?.focus();
+    }
+
+    function cancelEditApp() {
+      state.editingAppId = '';
+      render();
+    }
+
+    function deleteApp(id) {
+      markDeletedId(id);
+      state.store.applications = (state.store.applications || []).filter((a) => a.id !== id);
+      if (state.editingAppId === id) state.editingAppId = '';
+      saveStore();
+      showToast('지원 내역이 삭제되었습니다.');
+      render();
+    }
+
+    function adminUpdateApp(id) {
+      const app = (state.store.applications || []).find((a) => a.id === id);
+      if (!app) return;
+      const stageEl = document.getElementById(`admAppStage_${id}`);
+      const resultEl = document.getElementById(`admAppResult_${id}`);
+      const memoEl = document.getElementById(`admAppMemo_${id}`);
+      if (stageEl) app.stage = stageEl.value;
+      if (resultEl) app.result = resultEl.value;
+      if (memoEl) app.memo = memoEl.value.trim();
+      saveStore();
+      showToast(`${app.studentName} 학생의 ${app.company} 지원 현황이 수정되었습니다.`);
+      render();
+    }
+
+    function adminAddApp(e) {
+      e.preventDefault();
+      const stuKey = document.getElementById('admNewAppStudent')?.value || '';
+      const stu = state.store.students.find((s) => s.key === stuKey);
+      const company = (document.getElementById('admNewAppCompany')?.value || '').trim();
+      const role = (document.getElementById('admNewAppRole')?.value || '').trim();
+      const stage = document.getElementById('admNewAppStage')?.value || '서류전형';
+      const result = document.getElementById('admNewAppResult')?.value || '진행중';
+      const date = document.getElementById('admNewAppDate')?.value || new Date().toISOString().slice(0, 10);
+      const memo = (document.getElementById('admNewAppMemo')?.value || '').trim();
+      if (!stu) return showToast('학생을 선택해 주세요.');
+      if (!company) return showToast('지원 기업명을 입력해 주세요.');
+      state.store.applications = state.store.applications || [];
+      state.store.applications.unshift({
+        id: 'app_' + Date.now(),
+        studentKey: stu.key,
+        studentName: stu.name,
+        uniqueId: stu.uniqueId || '',
+        company,
+        role,
+        stage,
+        result,
+        date,
+        memo,
+      });
+      saveStore();
+      showToast(`${stu.name} 학생의 "${company}" (${stage}) 지원 내역이 추가되었습니다.`);
+      render();
+    }
+
+    function adminDeleteApp(id) {
+      const app = (state.store.applications || []).find((a) => a.id === id);
+      if (!app) return;
+      openConfirmModal(
+        '지원 내역 삭제 확인',
+        `${app.studentName} 학생의 "${app.company}" 지원 내역을 삭제하시겠습니까?`,
+        () => {
+          markDeletedId(id);
+          state.store.applications = (state.store.applications || []).filter((a) => a.id !== id);
+          saveStore();
+          showToast('지원 내역이 삭제되었습니다.');
+          render();
+        },
+        '삭제',
+        'bg-rose-600 hover:bg-rose-500'
+      );
+    }
+
+    // ==============================
+    // 로그인 / 로그아웃 핸들러
+    // ==============================
+    function handleStudentLogin(e) {
+      e.preventDefault();
+      const school = (document.getElementById('loginSchool')?.value || '').trim();
+      const name = (document.getElementById('loginName')?.value || '').trim();
+      const uniqueId = (document.getElementById('loginUniqueId')?.value || '').trim();
+      const pin = (document.getElementById('loginPin')?.value || '').trim();
+      const major = document.getElementById('loginMajor')?.value || '전기·전자';
+
+      if (!school || !name || !uniqueId) {
+        return showToast('학교명, 성명, 아이디를 모두 입력해 주세요.');
+      }
+      const pwRegex = /^(?=.*[A-Za-z])(?=.*\d)(?=.*[^A-Za-z0-9]).{4,}$/;
+      if (!pwRegex.test(pin)) {
+        return showToast('패스워드는 영문, 숫자, 특수문자를 모두 포함한 4자리 이상으로 입력해 주세요.');
+      }
+
+      const key = `${school}__${uniqueId}`;
+      const existing = state.store.students.find((s) => s.key === key);
+      if (existing) {
+        if (existing.pin && existing.pin !== pin) {
+          return showToast('본인 인증 실패: 패스워드가 일치하지 않습니다.');
+        }
+        if (existing.name && existing.name !== name) {
+          return showToast('본인 인증 실패: 등록된 성명과 일치하지 않습니다.');
+        }
+        existing.major = major || existing.major;
+        existing.pin = existing.pin || pin;
+      } else {
+        state.store.students.push({
+          key,
+          school,
+          name,
+          uniqueId,
+          pin,
+          major,
+          attempts: [],
+          bookmarks: [],
+          certificates: [],
+          essays: [],
+          teacherFeedback: '',
+          createdAt: new Date().toISOString().slice(0, 10),
+        });
+      }
+      saveStore();
+      state.currentUser = { role: 'student', school, name, key };
+      state.activeTab = 'dashboard';
+      showToast(`${name} 학생, 환영합니다!`);
+      render();
+    }
+
+    function handleAdminLogin(e) {
+      e.preventDefault();
+      const uniqueId = (document.getElementById('adminUniqueId')?.value || '').trim();
+      const pin = (document.getElementById('adminPin')?.value || '').trim();
+      if (uniqueId !== '공기업' || pin !== '1234') {
+        return showToast('관리자 아이디(공기업) 또는 패스워드(1234)가 올바르지 않습니다.');
+      }
+      state.currentUser = {
+        role: 'admin',
+        school: '한국과학기술고등학교',
+        name: '선생님 관리자',
+        key: 'admin',
+      };
+      state.activeTab = 'admin';
+      state.adminSubTab = 'students';
+      showToast('선생님 관리자 모드로 로그인했습니다.');
+      render();
+    }
+
+    function logout() {
+      state.currentUser = null;
+      state.activeTab = 'dashboard';
+      state.quizStarted = false;
+      state.quizSubmitted = null;
+      render();
+    }
+
+    function handleAddNotice(e) {
+      e.preventDefault();
+      const title = document.getElementById('noticeTitle').value.trim();
+      const content = document.getElementById('noticeContent').value.trim();
+      if (!title || !content) return showToast('공지 제목과 내용을 입력해 주세요.');
+      if (state.editingNoticeId) {
+        const target = state.store.notices.find((n) => n.id === state.editingNoticeId);
+        if (target) {
+          target.title = title;
+          target.content = content;
+          target.date = new Date().toISOString().slice(0, 10);
+        }
+        state.editingNoticeId = '';
+        showToast('공지사항이 수정되었습니다.');
+      } else {
+        state.store.notices.unshift({
+          id: 'n_' + Date.now(),
+          title, content, date: new Date().toISOString().slice(0, 10),
+        });
+        showToast('공지사항이 등록되었습니다.');
+      }
+      saveStore();
+      render();
+    }
+
+    function startEditNotice(id) {
+      state.editingNoticeId = id;
+      render();
+      const el = document.getElementById('noticeTitle');
+      if (el) el.focus();
+    }
+
+    function cancelEditNotice() {
+      state.editingNoticeId = '';
+      render();
+    }
+
+    function deleteNotice(id) {
+      const target = state.store.notices.find((n) => n.id === id);
+      if (!target) return;
+      openConfirmModal(
+        '공지사항 삭제 확인',
+        `"${target.title}" 공지사항을 삭제하시겠습니까?`,
+        () => {
+          markDeletedId(id);
+          if (state.editingNoticeId === id) state.editingNoticeId = '';
+          state.store.notices = state.store.notices.filter((n) => n.id !== id);
+          saveStore();
+          showToast('공지사항이 삭제되었습니다.');
+          render();
+        },
+        '삭제',
+        'bg-rose-600 hover:bg-rose-500'
+      );
+    }
+
+    function resetStudentPin(stuKey) {
+      const s = state.store.students.find((x) => x.key === stuKey);
+      if (!s) return;
+      openConfirmModal(
+        '패스워드 초기화 확인',
+        `${s.name} 학생의 패스워드를 초기화하시겠습니까? 다음 로그인 시 새로 설정합니다.`,
+        () => {
+          s.pin = '';
+          saveStore();
+          showToast(`${s.name} 학생의 패스워드가 초기화되었습니다.`);
+          render();
+        },
+        '초기화',
+        'bg-amber-600 hover:bg-amber-500'
+      );
+    }
+
+    function deleteStudent(stuKey) {
+      const s = state.store.students.find((x) => x.key === stuKey);
+      if (!s) return;
+      openConfirmModal(
+        '학생 강제탈퇴 확인',
+        `${s.name} (${s.uniqueId || '-'}) 학생을 정말 강제 탈퇴시키겠습니까? 해당 학생의 계정, 일일학습 인증, 지원 현황이 모두 영구 삭제됩니다.`,
+        () => {
+          markDeletedId(s.key);
+          (state.store.dailyLogs || []).filter((l) => l.studentKey === s.key).forEach((l) => markDeletedId(l.id));
+          (state.store.applications || []).filter((a) => a.studentKey === s.key).forEach((a) => markDeletedId(a.id));
+          state.store.students = state.store.students.filter((x) => x.key !== s.key);
+          state.store.dailyLogs = (state.store.dailyLogs || []).filter((l) => l.studentKey !== s.key);
+          state.store.applications = (state.store.applications || []).filter((a) => a.studentKey !== s.key);
+          if (state.selectedStudentKey === s.key) state.selectedStudentKey = '';
+          saveStore();
+          showToast(`${s.name} 학생이 강제 탈퇴 처리되었습니다.`);
+          render();
+        },
+        '강제탈퇴',
+        'bg-rose-600 hover:bg-rose-500'
+      );
+    }
+
+    function saveTeacherFeedback() {
+      const s = state.store.students.find((x) => x.key === state.selectedStudentKey);
+      if (!s) return;
+      const el = document.getElementById('teacherFeedbackTextarea');
+      s.teacherFeedback = (el?.value || '').trim();
+      saveStore();
+      showToast(`${s.name} 학생의 개별 피드백이 저장되었습니다.`);
+      render();
+    }
+
+    function toggleVerifyLog(logId) {
+      const l = state.store.dailyLogs.find((x) => x.id === logId);
+      if (!l) return;
+      l.verified = !l.verified;
+      const noteEl = document.getElementById(`note_${logId}`);
+      if (noteEl) l.teacherNote = noteEl.value.trim();
+      saveStore();
+      showToast('일일학습 확인 상태가 변경되었습니다.');
+      render();
+    }
+
+    function saveLogFeedback(logId) {
+      const l = state.store.dailyLogs.find((x) => x.id === logId);
+      if (!l) return;
+      const noteEl = document.getElementById(`note_${logId}`);
+      if (noteEl) l.teacherNote = noteEl.value.trim();
+      l.verified = true;
+      saveStore();
+      showToast('한줄 피드백을 저장하고 확인 완료 처리했습니다.');
+      render();
+    }
+
+    function handleSaveAdminJob(e) {
+      e.preventDefault();
+      const company = (document.getElementById('admJobCompany')?.value || '').trim();
+      const title = (document.getElementById('admJobTitle')?.value || '').trim();
+      const category = (document.getElementById('admJobCategory')?.value || '').trim() || '기타';
+      const region = (document.getElementById('admJobRegion')?.value || '').trim() || '전국';
+      const deadline = document.getElementById('admJobDeadline')?.value || '';
+      const url = (document.getElementById('admJobUrl')?.value || '').trim() || 'https://job.alio.go.kr/';
+      const majors = (document.getElementById('admJobMajors')?.value || '')
+        .split(',')
+        .map((v) => v.trim())
+        .filter(Boolean);
+      const certs = (document.getElementById('admJobCerts')?.value || '')
+        .split(',')
+        .map((v) => v.trim())
+        .filter(Boolean);
+      const tags = (document.getElementById('admJobTags')?.value || '')
+        .split(',')
+        .map((v) => v.trim())
+        .filter(Boolean);
+
+      if (!company || !title) return showToast('기관명과 공고 제목을 입력해 주세요.');
+      state.store.jobs = Array.isArray(state.store.jobs) ? state.store.jobs : PUBLIC_JOBS.map((j) => ({ ...j, isSample: true }));
+
+      if (state.editingJobId) {
+        const target = state.store.jobs.find((j) => j.id === state.editingJobId);
+        if (target) {
+          Object.assign(target, { company, title, category, region, deadline, url, majors, certs, tags, isSample: false });
+        }
+        state.editingJobId = '';
+        showToast('채용공고가 수정되었습니다.');
+      } else {
+        state.store.jobs.unshift({
+          id: 'job_' + Date.now(),
+          company,
+          title,
+          category,
+          region,
+          deadline,
+          url,
+          majors,
+          certs,
+          tags,
+          isSample: false,
+        });
+        showToast('실제 채용공고가 등록되었습니다.');
+      }
+      saveStore();
+      render();
+    }
+
+    function startEditJob(id) {
+      state.editingJobId = id;
+      render();
+      document.getElementById('admJobCompany')?.focus();
+    }
+
+    function cancelEditJob() {
+      state.editingJobId = '';
+      render();
+    }
+
+    function deleteAdminJob(id) {
+      const target = (state.store.jobs || []).find((j) => j.id === id);
+      if (!target) return;
+      openConfirmModal(
+        '채용공고 삭제 확인',
+        `"${target.company} - ${target.title}" 공고를 삭제하시겠습니까?`,
+        () => {
+          markDeletedId(id);
+          if (state.editingJobId === id) state.editingJobId = '';
+          state.store.jobs = (state.store.jobs || []).filter((j) => j.id !== id);
+          saveStore();
+          showToast('채용공고가 삭제되었습니다.');
+          render();
+        },
+        '삭제',
+        'bg-rose-600 hover:bg-rose-500'
+      );
+    }
+
+    function adminSaveAttemptEdit(stuKey, attemptId) {
+      const s = state.store.students.find((x) => x.key === stuKey);
+      if (!s) return;
+      const att = (s.attempts || []).find((a) => a.id === attemptId);
+      if (!att) return;
+      const title = (document.getElementById(`attTitle_${attemptId}`)?.value || '').trim() || att.examTitle;
+      const total = Math.max(1, Number(document.getElementById(`attTotal_${attemptId}`)?.value) || att.total || 50);
+      const correct = Math.min(total, Math.max(0, Number(document.getElementById(`attCorrect_${attemptId}`)?.value) || 0));
+      att.examTitle = title;
+      att.total = total;
+      att.correct = correct;
+      att.rate = Math.round((correct / total) * 100);
+      state.editingAttemptId = '';
+      state.editingAttemptKey = '';
+      saveStore();
+      showToast('기출 기록이 수정되었습니다.');
+      render();
+    }
+
+    function adminDeleteAttempt(stuKey, attemptId) {
+      const s = state.store.students.find((x) => x.key === stuKey);
+      if (!s) return;
+      const att = (s.attempts || []).find((a) => a.id === attemptId);
+      if (!att) return;
+      openConfirmModal(
+        '한능검 기출 기록 삭제',
+        `${s.name} 학생의 "${att.examTitle}" 기록을 삭제하시겠습니까?`,
+        () => {
+          markDeletedId(attemptId);
+          s.attempts = (s.attempts || []).filter((a) => a.id !== attemptId);
+          saveStore();
+          showToast('기출 기록이 삭제되었습니다.');
+          render();
+        },
+        '삭제',
+        'bg-rose-600 hover:bg-rose-500'
+      );
+    }
+
+    function adminSaveLogEdit(logId) {
+      const l = state.store.dailyLogs.find((x) => x.id === logId);
+      if (!l) return;
+      l.date = document.getElementById(`admLogDate_${logId}`)?.value || l.date;
+      l.area = document.getElementById(`admLogArea_${logId}`)?.value || l.area;
+      l.minutes = Math.max(0, Number(document.getElementById(`admLogMin_${logId}`)?.value) || 0);
+      l.amount = (document.getElementById(`admLogAmt_${logId}`)?.value || '').trim() || l.amount;
+      l.teacherNote = (document.getElementById(`note_${logId}`)?.value || '').trim();
+      l.verified = true;
+      state.editingLogId = '';
+      saveStore();
+      showToast('일일학습 기록이 수정되었습니다.');
+      render();
+    }
+
+    function adminDeleteLog(logId) {
+      const l = state.store.dailyLogs.find((x) => x.id === logId);
+      if (!l) return;
+      openConfirmModal(
+        '일일학습 인증 삭제',
+        `${l.studentName} 학생의 "${l.date} ${l.area}" 인증 기록을 삭제하시겠습니까?`,
+        () => {
+          markDeletedId(logId);
+          state.store.dailyLogs = state.store.dailyLogs.filter((x) => x.id !== logId);
+          saveStore();
+          showToast('일일학습 기록이 삭제되었습니다.');
+          render();
+        },
+        '삭제',
+        'bg-rose-600 hover:bg-rose-500'
+      );
+    }
+
+    function adminSaveCertEdit(stuKey, certId) {
+      const s = state.store.students.find((x) => x.key === stuKey);
+      if (!s) return;
+      const c = (s.certificates || []).find((x) => x.id === certId);
+      if (!c) return;
+      c.name = (document.getElementById(`admCertName_${certId}`)?.value || '').trim() || c.name;
+      c.date = document.getElementById(`admCertDate_${certId}`)?.value || c.date;
+      c.status = document.getElementById(`admCertStatus_${certId}`)?.value || c.status;
+      state.editingAdminCert = null;
+      saveStore();
+      showToast('자격증 정보가 수정되었습니다.');
+      const listEl = document.getElementById('adminPortfolioList');
+      if (listEl) listEl.innerHTML = renderAdminPortfolioListHtml();
+    }
+
+    function adminDeleteCert(stuKey, certId) {
+      const s = state.store.students.find((x) => x.key === stuKey);
+      if (!s) return;
+      const c = (s.certificates || []).find((x) => x.id === certId);
+      if (!c) return;
+      openConfirmModal(
+        '자격증 삭제 확인',
+        `${s.name} 학생의 "${c.name}" 자격증을 삭제하시겠습니까?`,
+        () => {
+          markDeletedId(certId);
+          s.certificates = (s.certificates || []).filter((x) => x.id !== certId);
+          saveStore();
+          showToast('자격증이 삭제되었습니다.');
+          const listEl = document.getElementById('adminPortfolioList');
+          if (listEl) listEl.innerHTML = renderAdminPortfolioListHtml();
+        },
+        '삭제',
+        'bg-rose-600 hover:bg-rose-500'
+      );
+    }
+
+    function adminSaveEssayEdit(stuKey, essayId) {
+      const s = state.store.students.find((x) => x.key === stuKey);
+      if (!s) return;
+      const es = (s.essays || []).find((x) => x.id === essayId);
+      if (!es) return;
+      es.title = (document.getElementById(`admEssayTitle_${essayId}`)?.value || '').trim() || es.title;
+      es.content = (document.getElementById(`admEssayContent_${essayId}`)?.value || '').trim() || es.content;
+      es.updatedAt = new Date().toISOString().slice(0, 10);
+      state.editingAdminEssay = null;
+      saveStore();
+      showToast('자기소개서가 수정되었습니다.');
+      const listEl = document.getElementById('adminPortfolioList');
+      if (listEl) listEl.innerHTML = renderAdminPortfolioListHtml();
+    }
+
+    function adminDeleteEssay(stuKey, essayId) {
+      const s = state.store.students.find((x) => x.key === stuKey);
+      if (!s) return;
+      const es = (s.essays || []).find((x) => x.id === essayId);
+      if (!es) return;
+      openConfirmModal(
+        '자기소개서 삭제 확인',
+        `${s.name} 학생의 "${es.title}" 자기소개서를 삭제하시겠습니까?`,
+        () => {
+          markDeletedId(essayId);
+          s.essays = (s.essays || []).filter((x) => x.id !== essayId);
+          saveStore();
+          showToast('자기소개서가 삭제되었습니다.');
+          const listEl = document.getElementById('adminPortfolioList');
+          if (listEl) listEl.innerHTML = renderAdminPortfolioListHtml();
+        },
+        '삭제',
+        'bg-rose-600 hover:bg-rose-500'
+      );
+    }
+
+    function exportCSV() {
+      const header = ['학교', '이름', '아이디', '응시횟수', '최근정답률(%)', '자격증수', '자소서수', '일일학습인증수'];
+      const rows = state.store.students.map((s) => {
+        const last = s.attempts[s.attempts.length - 1];
+        const logs = state.store.dailyLogs.filter((l) => l.studentKey === s.key).length;
+        return [s.school, s.name, s.uniqueId || '-', s.attempts.length, last ? last.rate : 0, s.certificates.length, s.essays.length, logs].join(',');
+      });
+      const csv = '\uFEFF' + [header.join(','), ...rows].join('\n');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
+      a.download = `한국과학기술고_공기업반_현황_${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+    }
+
+    function exportBackupJSON() {
+      const json = JSON.stringify(state.store, null, 2);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([json], { type: 'application/json;charset=utf-8;' }));
+      a.download = `공기업반_백업_${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      showToast('전체 데이터 백업(JSON) 파일이 저장되었습니다.');
+    }
+
+    // 학생용: 본인 데이터만 간편하게 파일로 저장해서 선생님께 전달
+    function exportMyDataJSON() {
+      const s = getCurrentStudent();
+      if (!s) return;
+      const myLogs = (state.store.dailyLogs || []).filter((l) => l.studentKey === s.key);
+      const myApps = (state.store.applications || []).filter((a) => a.studentKey === s.key);
+      const payload = {
+        type: 'student_submission',
+        student: s,
+        dailyLogs: myLogs,
+        applications: myApps,
+        exportedAt: new Date().toISOString().slice(0, 10),
+      };
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8;' }));
+      a.download = `공기업반_제출_${s.name}_${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      showToast(`${s.name} 학생 제출 파일이 저장되었습니다. 선생님께 전달하세요!`);
+    }
+
+    // 관리자용: 학생이 보낸 제출 파일을 기존 데이터에 덮어쓰지 않고 안전하게 합치기
+    function mergeStudentJSON(e) {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (evt) => {
+        try {
+          const parsed = JSON.parse(evt.target.result);
+          if (!parsed || !parsed.student || !parsed.student.key) {
+            return showToast('학생 제출용 JSON 파일이 아닙니다.');
+          }
+          const st = parsed.student;
+          const idx = state.store.students.findIndex((x) => x.key === st.key);
+          if (idx >= 0) state.store.students[idx] = st;
+          else state.store.students.push(st);
+
+          const otherLogs = (state.store.dailyLogs || []).filter((l) => l.studentKey !== st.key);
+          state.store.dailyLogs = [...(Array.isArray(parsed.dailyLogs) ? parsed.dailyLogs : []), ...otherLogs];
+
+          const otherApps = (state.store.applications || []).filter((a) => a.studentKey !== st.key);
+          state.store.applications = [...(Array.isArray(parsed.applications) ? parsed.applications : []), ...otherApps];
+
+          saveStore();
+          showToast(`${st.name} 학생의 기록을 성공적으로 합쳤습니다!`);
+          render();
+        } catch {
+          showToast('파일을 읽는 중 오류가 발생했습니다.');
+        } finally {
+          e.target.value = '';
+        }
+      };
+      reader.readAsText(file, 'utf-8');
+    }
+
+    function importBackupJSON(e) {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (evt) => {
+        try {
+          const parsed = JSON.parse(evt.target.result);
+          if (!parsed || typeof parsed !== 'object') {
+            return showToast('올바른 백업 JSON 파일이 아닙니다.');
+          }
+          openConfirmModal(
+            '백업 데이터 복원 확인',
+            '현재 화면의 데이터를 선택한 백업 파일 내용으로 덮어쓰시겠습니까?',
+            () => {
+              state.store = {
+                students: Array.isArray(parsed.students) ? parsed.students : [],
+                notices: Array.isArray(parsed.notices) ? parsed.notices : [],
+                dailyLogs: Array.isArray(parsed.dailyLogs) ? parsed.dailyLogs : [],
+                applications: Array.isArray(parsed.applications) ? parsed.applications : [],
+                jobs: Array.isArray(parsed.jobs) ? parsed.jobs.filter((j) => !j.isSample) : [],
+              };
+              saveStore();
+              showToast('백업 데이터가 성공적으로 복원되었습니다!');
+              render();
+            },
+            '복원하기',
+            'bg-blue-900 hover:bg-blue-800'
+          );
+        } catch {
+          showToast('JSON 파일을 읽는 중 오류가 발생했습니다.');
+        } finally {
+          e.target.value = '';
+        }
+      };
+      reader.readAsText(file, 'utf-8');
+    }
+
+    // ==============================
+    // 화면 렌더링
+    // ==============================
+    function renderAdminPortfolioListHtml() {
+      const query = (state.adminPortfolioQuery || '').trim().toLowerCase();
+      const studentsWithPortfolio = state.store.students.filter((s) => {
+        if (!query) return true;
+        const matchStu =
+          (s.name || '').toLowerCase().includes(query) ||
+          (s.uniqueId || '').toLowerCase().includes(query) ||
+          (s.major || '').toLowerCase().includes(query);
+        const matchCert = (s.certificates || []).some((c) => (c.name || '').toLowerCase().includes(query));
+        const matchEssay = (s.essays || []).some(
+          (es) => (es.title || '').toLowerCase().includes(query) || (es.content || '').toLowerCase().includes(query)
+        );
+        return matchStu || matchCert || matchEssay;
+      });
+
+      if (studentsWithPortfolio.length === 0) {
+        return `
+          <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center text-xs text-slate-400">
+            조건에 맞는 학생 자격증·자기소개서 자료가 없습니다.
+          </div>
+        `;
+      }
+
+      return studentsWithPortfolio.map((s) => {
+        const certs = s.certificates || [];
+        const essays = s.essays || [];
+        return `
+          <div class="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-sm font-extrabold text-slate-900">${s.name}</span>
+                <span class="text-[11px] font-mono text-blue-800 bg-blue-50 px-2 py-0.5 rounded">${s.uniqueId || '-'}</span>
+                <span class="text-xs text-slate-500">${s.major || ''}</span>
+              </div>
+              <div class="flex items-center gap-2 text-xs">
+                <span class="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 font-semibold">자격증 ${certs.length}</span>
+                <span class="px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 font-semibold">자소서 ${essays.length}</span>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div class="space-y-2">
+                <h3 class="text-xs font-bold text-slate-700">등록 자격증</h3>
+                ${certs.length === 0 ? `
+                  <p class="text-xs text-slate-400 rounded-xl bg-slate-50 border border-slate-200 p-3">등록된 자격증이 없습니다.</p>
+                ` : certs.map((c) => {
+                  const isEd = state.editingAdminCert === c.id;
+                  return isEd ? `
+                    <div class="rounded-xl border border-amber-400 bg-amber-50/50 p-3 space-y-2">
+                      <input id="admCertName_${c.id}" type="text" value="${(c.name || '').replace(/"/g, '&quot;')}" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />
+                      <div class="flex gap-2">
+                        <input id="admCertDate_${c.id}" type="date" value="${c.date || ''}" class="flex-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs" />
+                        <select id="admCertStatus_${c.id}" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs">
+                          <option value="취득완료" ${c.status==='취득완료'?'selected':''}>취득완료</option>
+                          <option value="준비중" ${c.status==='준비중'?'selected':''}>준비중</option>
+                        </select>
+                      </div>
+                      <div class="flex justify-end gap-1.5">
+                        <button type="button" onclick="state.editingAdminCert=null;document.getElementById('adminPortfolioList').innerHTML=renderAdminPortfolioListHtml()" class="px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-xs font-semibold">취소</button>
+                        <button type="button" onclick="adminSaveCertEdit('${s.key}','${c.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-700 text-white text-xs font-semibold">저장</button>
+                      </div>
+                    </div>
+                  ` : `
+                    <div class="rounded-xl border border-slate-200 bg-slate-50/60 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                      <div>
+                        <p class="text-sm font-bold text-slate-800">${c.name}</p>
+                        <p class="text-[11px] text-slate-500">${c.date || '취득일 미입력'}</p>
+                      </div>
+                      <div class="flex items-center gap-2 shrink-0">
+                        <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full ${c.status === '취득완료' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">${c.status}</span>
+                        <button type="button" onclick="state.editingAdminCert='${c.id}';document.getElementById('adminPortfolioList').innerHTML=renderAdminPortfolioListHtml()" class="text-[11px] text-blue-700 font-semibold">수정</button>
+                        <button type="button" onclick="adminDeleteCert('${s.key}','${c.id}')" class="text-[11px] text-rose-600 font-semibold">삭제</button>
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+
+              <div class="space-y-2">
+                <h3 class="text-xs font-bold text-slate-700">작성 자기소개서</h3>
+                ${essays.length === 0 ? `
+                  <p class="text-xs text-slate-400 rounded-xl bg-slate-50 border border-slate-200 p-3">작성된 자기소개서가 없습니다.</p>
+                ` : essays.map((es) => {
+                  const isEd = state.editingAdminEssay === es.id;
+                  return isEd ? `
+                    <div class="rounded-xl border border-amber-400 bg-amber-50/50 p-3 space-y-2">
+                      <input id="admEssayTitle_${es.id}" type="text" value="${(es.title || '').replace(/"/g, '&quot;')}" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold" />
+                      <textarea id="admEssayContent_${es.id}" rows="4" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">${es.content || ''}</textarea>
+                      <div class="flex justify-end gap-1.5">
+                        <button type="button" onclick="state.editingAdminEssay=null;document.getElementById('adminPortfolioList').innerHTML=renderAdminPortfolioListHtml()" class="px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-xs font-semibold">취소</button>
+                        <button type="button" onclick="adminSaveEssayEdit('${s.key}','${es.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-700 text-white text-xs font-semibold">저장</button>
+                      </div>
+                    </div>
+                  ` : `
+                    <div class="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-1.5">
+                      <div class="flex items-center justify-between gap-2">
+                        <p class="text-sm font-bold text-slate-900">${es.title}</p>
+                        <div class="flex items-center gap-2 shrink-0">
+                          <span class="text-[11px] text-slate-400">${es.updatedAt || ''}</span>
+                          <button type="button" onclick="state.editingAdminEssay='${es.id}';document.getElementById('adminPortfolioList').innerHTML=renderAdminPortfolioListHtml()" class="text-[11px] text-blue-700 font-semibold">수정</button>
+                          <button type="button" onclick="adminDeleteEssay('${s.key}','${es.id}')" class="text-[11px] text-rose-600 font-semibold">삭제</button>
+                        </div>
+                      </div>
+                      <p class="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed">${es.content}</p>
+                      <p class="text-[11px] text-slate-400">공백 포함 ${(es.content || '').length}자</p>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function updateAdminPortfolioSearch(value) {
+      state.adminPortfolioQuery = value;
+      const listEl = document.getElementById('adminPortfolioList');
+      if (listEl) {
+        listEl.innerHTML = renderAdminPortfolioListHtml();
+      }
+    }
+
+    function renderAdminLogsListHtml() {
+      const qName = (state.logFilterName || '').trim().toLowerCase();
+      const fStatus = state.logFilterStatus || '전체';
+      const fDate = state.logFilterDate || '';
+      const filteredLogs = (state.store.dailyLogs || []).filter((l) => {
+        const mName = !qName || (l.studentName || '').toLowerCase().includes(qName) || (l.area || '').toLowerCase().includes(qName);
+        const mStat = fStatus === '전체' || (fStatus === '대기' && !l.verified) || (fStatus === '완료' && l.verified);
+        const mDate = !fDate || l.date === fDate;
+        return mName && mStat && mDate;
+      });
+
+      // 일자별로 그룹핑 (최신 날짜순)
+      const groupedByDate = {};
+      filteredLogs.forEach((l) => {
+        const d = l.date || '날짜 미지정';
+        if (!groupedByDate[d]) groupedByDate[d] = [];
+        groupedByDate[d].push(l);
+      });
+      const sortedDates = Object.keys(groupedByDate).sort((a, b) => b.localeCompare(a));
+
+      if (sortedDates.length === 0) {
+        return `
+          <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center text-xs text-slate-400">
+            조건에 맞는 일일학습 인증 기록이 없습니다.
+          </div>
+        `;
+      }
+
+      return sortedDates.map((dateStr) => {
+        const dayLogs = groupedByDate[dateStr];
+        const doneCount = dayLogs.filter((x) => x.verified).length;
+        const totalMin = dayLogs.reduce((acc, x) => acc + (Number(x.minutes) || 0), 0);
+        return `
+          <div class="bg-slate-100/70 rounded-2xl border border-slate-200 p-3.5 sm:p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
+              <div class="flex items-center gap-2">
+                <span class="text-sm font-extrabold text-slate-900">📅 ${dateStr}</span>
+                <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-100 text-blue-800">${dayLogs.length}명(건)</span>
+              </div>
+              <div class="flex items-center gap-2 text-xs">
+                <span class="px-2 py-0.5 rounded-full font-semibold ${doneCount === dayLogs.length ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">확인 완료 ${doneCount}/${dayLogs.length}</span>
+                <span class="text-slate-600 font-semibold">총 ${totalMin}분</span>
+              </div>
+            </div>
+            <div class="space-y-3">
+              ${dayLogs.map((l) => {
+                const isEd = state.editingLogId === l.id;
+                return isEd ? `
+                  <div class="bg-amber-50/50 rounded-2xl border border-amber-400 p-4 space-y-2.5 text-xs">
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <input id="admLogDate_${l.id}" type="date" value="${l.date || ''}" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5" />
+                      <select id="admLogArea_${l.id}" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5">
+                        ${STUDY_AREAS.map((a) => `<option ${l.area===a?'selected':''}>${a}</option>`).join('')}
+                      </select>
+                      <input id="admLogMin_${l.id}" type="number" value="${l.minutes || 0}" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5" />
+                    </div>
+                    <input id="admLogAmt_${l.id}" type="text" value="${(l.amount || '').replace(/"/g, '&quot;')}" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5" />
+                    <input id="note_${l.id}" type="text" value="${(l.teacherNote || '').replace(/"/g, '&quot;')}" placeholder="한줄 피드백" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5" />
+                    <div class="flex justify-end gap-1.5">
+                      <button type="button" onclick="state.editingLogId='';render()" class="px-3 py-1 rounded-lg border border-slate-300 bg-white font-semibold">취소</button>
+                      <button type="button" onclick="adminSaveLogEdit('${l.id}')" class="px-3 py-1 rounded-lg bg-emerald-700 text-white font-semibold">수정 저장</button>
+                    </div>
+                  </div>
+                ` : `
+                  <div class="bg-white rounded-2xl border border-slate-200 p-4 space-y-2">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span class="text-sm font-bold text-slate-900">${l.studentName}</span>
+                        <span class="text-xs text-slate-500 ml-2">${l.area} · ${l.minutes}분</span>
+                      </div>
+                      <div class="flex items-center gap-2">
+                        <button type="button" onclick="toggleVerifyLog('${l.id}')" class="px-3 py-1 rounded-full text-xs font-bold ${l.verified ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">${l.verified ? '확인 완료' : '확인 대기 → 완료'}</button>
+                        <button type="button" onclick="state.editingLogId='${l.id}';render()" class="text-xs text-blue-700 font-semibold">수정</button>
+                        <button type="button" onclick="adminDeleteLog('${l.id}')" class="text-xs text-rose-600 font-semibold">삭제</button>
+                      </div>
+                    </div>
+                    <p class="text-sm font-semibold text-slate-800">${l.amount}</p>
+                    ${l.memo ? `<p class="text-xs text-slate-600">${l.memo}</p>` : ''}
+                    ${renderLogImagesHtml(l, true)}
+                    <div class="flex gap-2 pt-1">
+                      <input id="note_${l.id}" type="text" value="${(l.teacherNote || '').replace(/"/g, '&quot;')}" placeholder="한줄 피드백 입력..." class="flex-1 rounded-xl border border-slate-300 px-3 py-1.5 text-xs" />
+                      <button type="button" onclick="saveLogFeedback('${l.id}')" class="px-3 py-1.5 rounded-xl bg-blue-900 text-white text-xs font-semibold">피드백 저장</button>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function updateAdminLogFilter(value) {
+      state.logFilterName = value;
+      const listEl = document.getElementById('adminLogsList');
+      if (listEl) {
+        listEl.innerHTML = renderAdminLogsListHtml();
+      }
+    }
+
+    function renderAdminAppsListHtml() {
+      const allApps = state.store.applications || [];
+      const qName = (state.adminAppFilterName || '').trim().toLowerCase();
+      const fRes = state.adminAppFilterResult || '전체';
+      const filteredApps = allApps.filter((a) => {
+        const mName = !qName || (a.studentName || '').toLowerCase().includes(qName) || (a.company || '').toLowerCase().includes(qName) || (a.role || '').toLowerCase().includes(qName);
+        const mRes = fRes === '전체' || a.result === fRes;
+        return mName && mRes;
+      });
+
+      const stages = ['서류전형', '필기(NCS)', '면접전형', '최종발표'];
+      const stageHeaderMap = {
+        '서류전형': 'bg-blue-50 text-blue-900 border-blue-200',
+        '필기(NCS)': 'bg-indigo-50 text-indigo-900 border-indigo-200',
+        '면접전형': 'bg-purple-50 text-purple-900 border-purple-200',
+        '최종발표': 'bg-emerald-50 text-emerald-900 border-emerald-200',
+      };
+
+      if (filteredApps.length === 0) {
+        return `
+          <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center text-xs text-slate-400">
+            조건에 맞는 지원 현황 자료가 없습니다.
+          </div>
+        `;
+      }
+
+      // 학생별 그룹핑
+      const byStudent = {};
+      filteredApps.forEach((app) => {
+        const key = app.studentKey || app.studentName || 'unknown';
+        if (!byStudent[key]) {
+          byStudent[key] = {
+            studentName: app.studentName || '이름없음',
+            uniqueId: app.uniqueId || '-',
+            apps: [],
+          };
+        }
+        byStudent[key].apps.push(app);
+      });
+
+      return Object.values(byStudent)
+        .sort((a, b) => a.studentName.localeCompare(b.studentName))
+        .map((group) => `
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 space-y-3 shadow-sm">
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+              <div class="flex items-center gap-2">
+                <span class="text-sm font-extrabold text-slate-900">${group.studentName}</span>
+                <span class="text-[11px] font-mono text-blue-800 bg-blue-50 px-2 py-0.5 rounded">${group.uniqueId}</span>
+              </div>
+              <span class="text-xs font-bold text-slate-500">총 ${group.apps.length}건 지원</span>
+            </div>
+
+            <div class="overflow-x-auto">
+              <table class="w-full min-w-[760px] text-xs border-collapse">
+                <thead>
+                  <tr>
+                    ${stages.map((st) => `
+                      <th class="w-1/4 border ${stageHeaderMap[st]} px-3 py-2 text-left font-extrabold">
+                        ${st} (${group.apps.filter((a) => (a.stage || '서류전형') === st).length})
+                      </th>
+                    `).join('')}
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr class="align-top">
+                    ${stages.map((st) => {
+                      const stApps = group.apps.filter((a) => (a.stage || '서류전형') === st);
+                      return `
+                        <td class="border border-slate-200 bg-slate-50/40 p-2 space-y-2">
+                          ${stApps.length === 0 ? `
+                            <div class="text-[11px] text-slate-300 text-center py-4">-</div>
+                          ` : stApps.map((app) => `
+                            <div class="bg-white rounded-xl border border-slate-200 p-2.5 space-y-1.5 shadow-sm">
+                              <div class="flex items-start justify-between gap-1">
+                                <div>
+                                  <p class="font-bold text-blue-900 leading-tight">${app.company}</p>
+                                  ${app.role ? `<p class="text-[11px] text-slate-500">${app.role}</p>` : ''}
+                                </div>
+                                <span class="text-[10px] text-slate-400 shrink-0">${app.date || ''}</span>
+                              </div>
+                              <div class="grid grid-cols-2 gap-1">
+                                <select id="admAppStage_${app.id}" class="rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[11px]">
+                                  ${stages.map((opt) => `<option ${app.stage===opt?'selected':''}>${opt}</option>`).join('')}
+                                </select>
+                                <select id="admAppResult_${app.id}" class="rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[11px]">
+                                  ${['진행중', '합격', '불합격', '보류'].map((rs) => `<option ${app.result===rs?'selected':''}>${rs}</option>`).join('')}
+                                </select>
+                              </div>
+                              <input id="admAppMemo_${app.id}" type="text" value="${(app.memo || '').replace(/"/g, '&quot;')}" placeholder="메모" class="w-full rounded-lg border border-slate-300 px-2 py-1 text-[11px]" />
+                              <div class="flex justify-end gap-1 pt-0.5">
+                                <button type="button" onclick="adminUpdateApp('${app.id}')" class="px-2 py-1 rounded-lg bg-blue-900 text-white text-[10px] font-semibold">저장</button>
+                                <button type="button" onclick="adminDeleteApp('${app.id}')" class="px-2 py-1 rounded-lg bg-rose-50 text-rose-600 text-[10px] font-semibold">삭제</button>
+                              </div>
+                            </div>
+                          `).join('')}
+                        </td>
+                      `;
+                    }).join('')}
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `).join('');
+    }
+
+    function updateAdminAppFilter(value) {
+      state.adminAppFilterName = value;
+      const listEl = document.getElementById('adminAppsList');
+      if (listEl) {
+        listEl.innerHTML = renderAdminAppsListHtml();
+      }
+    }
+
+    function render() {
+      const root = document.getElementById('app');
+
+      // 로그인 화면
+      if (!state.currentUser) {
+        root.innerHTML = `
+          <div class="min-h-screen bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 flex items-center justify-center p-4">
+            <div class="w-full max-w-md bg-white rounded-2xl shadow-2xl overflow-hidden">
+              <div class="bg-[#1b2d6b] text-white p-6 text-center">
+                <div class="inline-flex items-center justify-center bg-white rounded-2xl shadow-md px-4 py-2.5 mb-3 max-w-full">
+                  <svg viewBox="0 0 100 100" class="w-12 h-12 shrink-0 mr-3" xmlns="http://www.w3.org/2000/svg">
+                    <circle cx="50" cy="50" r="48" fill="#1b2d6b"/>
+                    <circle cx="50" cy="50" r="35" fill="#ffffff"/>
+                    <circle cx="50" cy="50" r="32" fill="none" stroke="#1b2d6b" stroke-width="1.5"/>
+                    <path id="ksthTopArc" d="M 11,50 A 39,39 0 0,1 89,50" fill="none"/>
+                    <text font-size="6.1" font-weight="700" fill="#ffffff" letter-spacing="0.2">
+                      <textPath href="#ksthTopArc" startOffset="50%" text-anchor="middle">KOREA SCIENCE TECHNOLOGY HIGH SCHOOL</textPath>
+                    </text>
+                    <path id="ksthBotArc" d="M 14,53 A 37,37 0 0,0 86,53" fill="none"/>
+                    <text font-size="7.2" font-weight="700" fill="#ffffff" letter-spacing="0.6">
+                      <textPath href="#ksthBotArc" startOffset="50%" text-anchor="middle">한국과학기술고등학교</textPath>
+                    </text>
+                    <path d="M50 23 L70 31 V52 C70 65 60 73 50 77 C40 73 30 65 30 52 V31 Z" fill="#1b2d6b"/>
+                    <path d="M50 29 L43 44 M50 29 L57 44" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round"/>
+                    <text x="50" y="56" text-anchor="middle" font-size="11.5" font-weight="800" fill="#ffffff" font-family="Inter, sans-serif">AHAV</text>
+                    <path d="M40 60 L37 68 M60 60 L63 68" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round"/>
+                    <text x="50" y="70" text-anchor="middle" font-size="6.5" font-weight="700" fill="#ffffff">1949</text>
+                  </svg>
+                  <div class="text-left leading-tight">
+                    <div class="text-lg font-extrabold text-slate-900 tracking-tight">한국과학기술고등학교</div>
+                    <div class="text-[9px] font-bold text-slate-500 tracking-wider mt-0.5">KOREA SCIENCE TECHNOLOGY HIGH SCHOOL</div>
+                  </div>
+                </div>
+                <p class="text-blue-100 text-sm font-medium mt-1">공기업반 한능검 · 취업 올인원 포털</p>
+              </div>
+              <div class="p-6">
+                <div class="flex rounded-xl bg-slate-100 p-1 mb-5">
+                  <button onclick="state.adminModeLogin=false;render()" class="flex-1 py-2 text-sm font-semibold rounded-lg transition ${!state.adminModeLogin ? 'bg-white text-blue-900 shadow-sm' : 'text-slate-500'}">학생 로그인</button>
+                  <button onclick="state.adminModeLogin=true;render()" class="flex-1 py-2 text-sm font-semibold rounded-lg transition ${state.adminModeLogin ? 'bg-white text-blue-900 shadow-sm' : 'text-slate-500'}">선생님 관리자</button>
+                </div>
+                ${!state.adminModeLogin ? `
+                  <form onsubmit="handleStudentLogin(event)" class="space-y-4">
+                    <div>
+                      <label class="block text-xs font-semibold text-slate-600 mb-1">학교명</label>
+                      <input id="loginSchool" type="text" value="한국과학기술고등학교" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm" />
+                    </div>
+                    <div class="grid grid-cols-2 gap-3">
+                      <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">성명</label>
+                        <input id="loginName" type="text" placeholder="예: 김민수" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm" />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">아이디</label>
+                        <input id="loginUniqueId" type="text" placeholder="예: KSTH01" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm" />
+                      </div>
+                    </div>
+                    <div class="grid grid-cols-2 gap-3">
+                      <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">패스워드 (영문·숫자·특수문자 4자↑)</label>
+                        <input id="loginPin" type="password" minlength="4" placeholder="예: ab1!" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm" />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">전공</label>
+                        <select id="loginMajor" class="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm bg-white">
+                          <option>전기·전자</option><option>기계·차량</option><option>토목·건축</option>
+                          <option>화공·환경·가스</option><option>정보·통신</option><option>사무·행정·회계</option>
+                        </select>
+                      </div>
+                    </div>
+                    <p class="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                      ※ 학번이 바뀌어도 계정이 유지되도록 <strong>본인만의 아이디와 패스워드(영문, 숫자, 특수문자 포함 4자리 이상)</strong>를 설정하세요.
+                    </p>
+                    <button type="submit" class="w-full py-3 rounded-xl bg-blue-900 hover:bg-blue-800 text-white font-semibold text-sm">본인 인증 및 입장하기</button>
+                  </form>
+                ` : `
+                  <form onsubmit="handleAdminLogin(event)" class="space-y-4">
+                    <div class="grid grid-cols-2 gap-3">
+                      <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">관리자 아이디</label>
+                        <input id="adminUniqueId" type="text" placeholder="아이디 입력" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm" />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">패스워드 (숫자 4자리)</label>
+                        <input id="adminPin" type="password" maxlength="4" inputmode="numeric" placeholder="••••" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm tracking-widest" />
+                      </div>
+                    </div>
+                    <button type="submit" class="w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm">관리자 모드 입장</button>
+                  </form>
+                `}
+              </div>
+            </div>
+          </div>`;
+        return;
+      }
+
+      const student = getCurrentStudent();
+      const navItems = state.currentUser.role === 'admin'
+        ? [
+            { id: 'admin', label: '관리자 센터' },
+            { id: 'admin_portfolio', label: '자격증·자소서' },
+          ]
+        : [
+            { id: 'dashboard', label: '대시보드' },
+            { id: 'daily', label: '일일학습 인증' },
+            { id: 'portfolio', label: '자격증·자소서' },
+            { id: 'quiz', label: '한능검 기출' },
+            { id: 'jobs', label: '공기업 채용공고' },
+          ];
+
+      let contentHtml = '';
+
+      // 1. 대시보드 (공지, 과목별 누적 일일학습 시간, 자격증 현황, 한능검 정답률·목표등급)
+      if (state.activeTab === 'dashboard' && student) {
+        const last = student.attempts[student.attempts.length - 1] || null;
+        const myLogs = state.store.dailyLogs.filter((l) => l.studentKey === student.key);
+        const totalMin = myLogs.reduce((a, b) => a + (Number(b.minutes) || 0), 0);
+        const areaTotals = {};
+        myLogs.forEach((l) => {
+          areaTotals[l.area] = (areaTotals[l.area] || 0) + (Number(l.minutes) || 0);
+        });
+        const areaEntries = Object.entries(areaTotals).sort((a, b) => b[1] - a[1]);
+        const certsDone = student.certificates.filter((c) => c.status === '취득완료').length;
+        const certsPrep = student.certificates.filter((c) => c.status === '준비중').length;
+        const visibleNotices = state.showAllNotices ? state.store.notices : state.store.notices.slice(0, 2);
+
+        contentHtml = `
+          <div class="space-y-6">
+            <div class="bg-blue-50 border border-blue-200 rounded-2xl p-4">
+              <div class="flex items-center justify-between mb-2">
+                <div class="text-blue-900 font-bold text-sm">공기업반 공지사항</div>
+                ${state.store.notices.length > 2 ? `
+                  <button type="button" onclick="state.showAllNotices=!state.showAllNotices;render()" class="text-[11px] font-bold text-blue-700 bg-white border border-blue-200 px-2.5 py-1 rounded-lg hover:bg-blue-100">
+                    ${state.showAllNotices ? '최신 2개만 보기' : `전체보기 (총 ${state.store.notices.length}건)`}
+                  </button>
+                ` : ''}
+              </div>
+              ${visibleNotices.length === 0 ? '<p class="text-xs text-slate-500">등록된 공지사항이 없습니다.</p>' : visibleNotices.map((n) => `
+                <div class="text-xs sm:text-sm text-slate-700 flex flex-col sm:flex-row sm:justify-between gap-1 mb-1">
+                  <span><strong class="text-blue-950">${n.title}</strong> — ${n.content}</span>
+                  <span class="text-xs text-slate-400 shrink-0">${n.date}</span>
+                </div>
+              `).join('')}
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div class="bg-white rounded-2xl border border-slate-200 p-4">
+                <p class="text-xs font-semibold text-slate-500">누적 일일학습 시간</p>
+                <p class="text-2xl font-extrabold text-emerald-700 mt-1">${totalMin}분</p>
+                <p class="text-xs text-slate-400 mt-1">인증 ${myLogs.length}건</p>
+                ${areaEntries.length > 0 ? `
+                  <div class="mt-3 pt-3 border-t border-slate-100 flex flex-wrap gap-1.5">
+                    ${areaEntries.map(([area, mins]) => `
+                      <span class="text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded-full">
+                        ${area}: ${mins}분
+                      </span>
+                    `).join('')}
+                  </div>
+                ` : ''}
+              </div>
+
+              <div class="bg-white rounded-2xl border border-slate-200 p-4">
+                <p class="text-xs font-semibold text-slate-500">자격증 현황</p>
+                <p class="text-2xl font-extrabold text-slate-900 mt-1">
+                  취득 ${certsDone} <span class="text-sm font-semibold text-slate-400">/ 준비중 ${certsPrep}</span>
+                </p>
+                ${student.certificates.length > 0 ? `
+                  <div class="mt-3 pt-3 border-t border-slate-100 flex flex-wrap gap-1.5">
+                    ${student.certificates.map((c) => `
+                      <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full ${c.status === '취득완료' ? 'bg-blue-50 text-blue-800 border border-blue-200' : 'bg-amber-50 text-amber-800 border border-amber-200'}">
+                        ${c.name} (${c.status})
+                      </span>
+                    `).join('')}
+                  </div>
+                ` : '<p class="text-xs text-slate-400 mt-2">등록된 자격증이 없습니다.</p>'}
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div class="bg-white rounded-2xl border border-slate-200 p-4">
+                <p class="text-xs font-semibold text-slate-500">최근 한능검 정답률</p>
+                <p class="text-2xl font-extrabold text-blue-900 mt-1">${last ? last.rate + '%' : '-'}</p>
+                <p class="text-xs text-slate-400 mt-1">${last ? `${last.correct} / ${last.total} 정답 (${last.examTitle})` : '응시 기록 없음'}</p>
+              </div>
+              <div class="bg-white rounded-2xl border border-slate-200 p-4">
+                <p class="text-xs font-semibold text-slate-500">목표 등급 기준</p>
+                <p class="text-2xl font-extrabold text-amber-600 mt-1">심화 2급</p>
+                <p class="text-xs text-slate-400 mt-1">70점(정답률 70%) 이상 안정권 목표</p>
+              </div>
+            </div>
+          </div>`;
+      }
+
+      // 1-2. 일일학습 인증 탭
+      if (state.activeTab === 'daily' && student) {
+        const myLogs = (state.store.dailyLogs || []).filter((l) => l.studentKey === student.key);
+        const totalMin = myLogs.reduce((a, b) => a + (Number(b.minutes) || 0), 0);
+        contentHtml = `
+          <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <form onsubmit="handleSaveDailyLog(event)" class="bg-white rounded-2xl border border-slate-200 p-5 space-y-3 h-fit">
+              <h2 class="text-base font-bold text-slate-900">오늘의 일일학습 인증</h2>
+              <div class="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">날짜</label>
+                  <input id="dailyDate" type="date" value="${new Date().toISOString().slice(0, 10)}" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">공부 시간(분)</label>
+                  <input id="dailyMinutes" type="number" min="5" max="600" value="40" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+                </div>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">학습 영역</label>
+                <select id="dailyArea" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white">
+                  ${STUDY_AREAS.map((a) => `<option>${a}</option>`).join('')}
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">학습량 / 범위</label>
+                <input id="dailyAmount" type="text" placeholder="예: 근현대 20문항 풀이 및 오답정리" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">한줄 메모</label>
+                <textarea id="dailyMemo" rows="2" placeholder="헷갈린 점이나 오늘의 소감" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"></textarea>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">인증 사진 (선택, 최대 10장)</label>
+                <input id="dailyImgInput" type="file" accept="image/*" multiple onchange="handleImageFile(event)" class="w-full text-xs text-slate-600" />
+                <div id="dailyImgPreviewWrap" class="hidden mt-2"></div>
+              </div>
+              <button type="submit" class="w-full py-2.5 rounded-xl bg-blue-900 hover:bg-blue-800 text-white text-sm font-semibold">일일학습 결과 저장</button>
+            </form>
+
+            <div class="lg:col-span-2 space-y-3">
+              <div class="flex items-center justify-between">
+                <h2 class="text-base font-bold text-slate-900">내 일일학습 인증 기록 (${myLogs.length}건)</h2>
+                <span class="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full">누적 ${totalMin}분</span>
+              </div>
+              ${myLogs.length === 0 ? `
+                <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center text-xs text-slate-400">
+                  아직 등록한 일일학습 인증이 없습니다.
+                </div>
+              ` : myLogs.map((l) => `
+                <div class="bg-white rounded-2xl border border-slate-200 p-4 space-y-2">
+                  <div class="flex items-center justify-between">
+                    <div class="flex items-center gap-2">
+                      <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-xs font-bold">${l.area}</span>
+                      <span class="text-xs text-slate-500">${l.date} · ${l.minutes}분</span>
+                    </div>
+                    <span class="text-xs font-bold px-2.5 py-0.5 rounded-full ${l.verified ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">
+                      ${l.verified ? '선생님 확인 완료' : '확인 대기'}
+                    </span>
+                  </div>
+                  <p class="text-sm font-bold text-slate-800">${l.amount}</p>
+                  ${l.memo ? `<p class="text-xs text-slate-600">${l.memo}</p>` : ''}
+                  ${renderLogImagesHtml(l, false)}
+                  ${l.teacherNote ? `<div class="rounded-xl bg-blue-50 border border-blue-200 px-3 py-2 text-xs text-blue-900"><strong>선생님 피드백:</strong> ${l.teacherNote}</div>` : ''}
+                </div>
+              `).join('')}
+            </div>
+          </div>`;
+      }
+
+      // 1-3. 자격증·자소서 탭
+      if (state.activeTab === 'portfolio' && student) {
+        const certs = student.certificates || [];
+        const essays = student.essays || [];
+        const edEssay = state.editingEssayId ? essays.find((x) => x.id === state.editingEssayId) : null;
+        contentHtml = `
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div class="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
+              <h2 class="text-base font-bold text-slate-900">자격증 관리</h2>
+              <form onsubmit="handleAddCert(event)" class="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                <input id="certName" type="text" placeholder="자격증명 (예: 전기기능사)" class="sm:col-span-2 rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+                <input id="certDate" type="date" class="rounded-xl border border-slate-300 px-2.5 py-2 text-xs" />
+                <select id="certStatus" class="rounded-xl border border-slate-300 px-2 py-2 text-xs bg-white">
+                  <option value="취득완료">취득완료</option>
+                  <option value="준비중">준비중</option>
+                </select>
+                <button type="submit" class="sm:col-span-4 py-2 rounded-xl bg-blue-900 text-white text-xs font-semibold">자격증 추가</button>
+              </form>
+              <div class="space-y-2">
+                ${certs.length === 0 ? '<p class="text-xs text-slate-400">등록된 자격증이 없습니다.</p>' : certs.map((c) => `
+                  <div class="flex items-center justify-between rounded-xl border border-slate-200 px-3.5 py-2.5">
+                    <div>
+                      <p class="text-sm font-bold text-slate-800">${c.name}</p>
+                      <p class="text-xs text-slate-500">${c.status} ${c.date ? `· ${c.date}` : ''}</p>
+                    </div>
+                    <button type="button" onclick="deleteCert('${c.id}')" class="text-xs text-rose-600 font-semibold">삭제</button>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
+              <div class="flex items-center justify-between">
+                <h2 class="text-base font-bold text-slate-900">${edEssay ? '자기소개서 수정 모드' : '자기소개서 작성'}</h2>
+                ${edEssay ? '<button type="button" onclick="cancelEditEssay()" class="text-xs text-slate-500 font-semibold">취소</button>' : ''}
+              </div>
+              <form onsubmit="handleAddEssay(event)" class="space-y-2.5">
+                <input id="essayTitle" type="text" value="${edEssay ? (edEssay.title || '').replace(/"/g, '&quot;') : ''}" placeholder="문항 제목 (예: 한국전력공사 지원 동기)" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+                <textarea id="essayContent" rows="5" oninput="const el=document.getElementById('essayCount');if(el)el.textContent='공백 포함 '+this.value.length+'자 / 공백 제외 '+this.value.replace(/\\s+/g,'').length+'자';" placeholder="자기소개서 내용을 작성하세요..." class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs">${edEssay ? (edEssay.content || '') : ''}</textarea>
+                <div class="flex items-center justify-between">
+                  <span id="essayCount" class="text-[11px] text-slate-500">공백 포함 ${edEssay ? (edEssay.content || '').length : 0}자 / 공백 제외 ${edEssay ? (edEssay.content || '').replace(/\s+/g, '').length : 0}자</span>
+                  <button type="submit" class="px-4 py-2 rounded-xl ${edEssay ? 'bg-emerald-700' : 'bg-blue-900'} text-white text-xs font-semibold">
+                    ${edEssay ? '수정 내용 저장' : '저장하기'}
+                  </button>
+                </div>
+              </form>
+              <div class="space-y-2 pt-2">
+                ${essays.length === 0 ? '<p class="text-xs text-slate-400">저장된 자기소개서가 없습니다.</p>' : essays.map((es) => `
+                  <div class="rounded-xl border border-slate-200 p-3.5 space-y-1.5">
+                    <div class="flex items-center justify-between gap-2">
+                      <p class="text-sm font-bold text-slate-800">${es.title}</p>
+                      <div class="flex items-center gap-2 shrink-0">
+                        <button type="button" onclick="startEditEssay('${es.id}')" class="text-xs text-blue-700 font-semibold">수정</button>
+                        <button type="button" onclick="deleteEssay('${es.id}')" class="text-xs text-rose-600 font-semibold">삭제</button>
+                      </div>
+                    </div>
+                    <p class="text-xs text-slate-600 whitespace-pre-wrap">${es.content}</p>
+                    <p class="text-[11px] text-slate-400">${es.updatedAt || ''} · ${(es.content || '').length}자</p>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          </div>`;
+      }
+
+      // 1-4. 한능검 기출 탭 (결과 기록 + 피드백 자료)
+      if (state.activeTab === 'quiz' && student) {
+        const attempts = student.attempts || [];
+        const last = attempts[attempts.length - 1] || null;
+        contentHtml = `
+          <div class="space-y-5">
+            <div class="bg-white rounded-2xl border border-blue-200 p-5 space-y-4">
+              <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <h2 class="text-base font-bold text-slate-900">한능검 기출 풀이 결과 기록</h2>
+                  <p class="text-xs text-slate-600 mt-0.5">외부 기출(gcnote.co.kr)에서 풀이 후 점수와 시대별 오답 개수를 기록하세요.</p>
+                </div>
+                <a href="https://gcnote.co.kr/exam" target="_blank" rel="noreferrer" class="px-4 py-2 rounded-xl bg-blue-900 text-white text-xs font-semibold text-center whitespace-nowrap">gcnote 기출 풀러 가기 ↗</a>
+              </div>
+              <form onsubmit="handleSaveExternalResult(event)" class="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3">
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <input id="extTitle" type="text" value="제79회 한능검 심화" placeholder="회차명" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs" />
+                  <input id="extCorrect" type="number" min="0" max="100" value="0" placeholder="정답 수" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs" />
+                  <input id="extTotal" type="number" min="1" max="100" value="50" placeholder="전체 문항 수" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs" />
+                </div>
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  ${ERAS.map((era) => `
+                    <label class="flex items-center justify-between bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-[11px]">
+                      <span class="text-slate-600 font-medium">${era}</span>
+                      <input id="extEra_${era}" type="number" min="0" max="50" value="0" class="w-12 text-right font-bold text-rose-600" />
+                    </label>
+                  `).join('')}
+                </div>
+                <div class="flex justify-end">
+                  <button type="submit" class="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold">결과 기록 저장</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              <div class="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+                <h3 class="text-sm font-bold text-slate-900">선생님 개별 피드백</h3>
+                ${student.teacherFeedback
+                  ? `<div class="rounded-xl bg-amber-50 border border-amber-200 p-3.5 text-xs sm:text-sm text-slate-800 whitespace-pre-wrap">${student.teacherFeedback}</div>`
+                  : '<p class="text-xs text-slate-400">아직 등록된 선생님 개별 피드백이 없습니다.</p>'}
+              </div>
+              <div class="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+                <h3 class="text-sm font-bold text-slate-900">맞춤 학습 우선순위 가이드</h3>
+                ${last ? buildStudyGuide(last.eraWrongCounts).map((g) => `
+                  <div class="rounded-xl bg-slate-50 border border-slate-200 p-3">
+                    <span class="inline-block text-[11px] font-bold px-2 py-0.5 rounded bg-blue-100 text-blue-800 mb-1">${g.priority}</span>
+                    <p class="text-xs font-bold text-slate-800">${g.title}</p>
+                    <p class="text-[11px] text-slate-600 mt-0.5">${g.desc}</p>
+                  </div>
+                `).join('') : '<p class="text-xs text-slate-400">기출 결과를 1회 이상 기록하면 취약 시대 가이드가 자동 생성됩니다.</p>'}
+              </div>
+            </div>
+          </div>`;
+      }
+
+      // 1-5. 공기업 채용공고 탭 (내 지원 현황 위 + 실제 공고 + 기계/전기전자 고졸채용 공기업 리스트)
+      if (state.activeTab === 'jobs' && student) {
+        const myApps = (state.store.applications || []).filter((a) => a.studentKey === student.key);
+        const edApp = state.editingAppId ? myApps.find((a) => a.id === state.editingAppId) : null;
+        const realJobs = (Array.isArray(state.store.jobs) ? state.store.jobs : []).filter((j) => !j.isSample);
+        const filteredJobs = realJobs.filter((j) => {
+          const catOk = state.jobCategory === '전체' || j.category === state.jobCategory;
+          const q = (state.jobQuery || '').trim();
+          const qOk = !q || j.company.includes(q) || j.title.includes(q) || (j.tags || []).some((t) => t.includes(q));
+          return catOk && qOk;
+        })
+          .map((j) => ({ ...j, match: calculateJobMatch(j, student) }))
+          .sort((a, b) => b.match.score - a.match.score);
+
+        const corpDirectory = PUBLIC_JOBS
+          .map((j) => ({ ...j, match: calculateJobMatch(j, student) }))
+          .sort((a, b) => b.match.score - a.match.score);
+
+        contentHtml = `
+          <div class="space-y-6">
+            <!-- 내 지원 기업 현황 · 전형 결과 -->
+            <div class="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
+              <div class="flex items-center justify-between">
+                <h2 class="text-base font-bold text-slate-900">내 지원 기업 현황 · 전형 결과 (${myApps.length}건)</h2>
+                ${edApp ? '<button type="button" onclick="cancelEditApp()" class="text-xs text-slate-500 font-semibold">수정 취소</button>' : ''}
+              </div>
+              <form onsubmit="handleSaveApplication(event)" class="grid grid-cols-1 sm:grid-cols-6 gap-2.5">
+                <input id="appCompany" type="text" required value="${edApp ? (edApp.company || '').replace(/"/g, '&quot;') : ''}" placeholder="지원 기업명" class="sm:col-span-2 rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+                <input id="appRole" type="text" value="${edApp ? (edApp.role || '').replace(/"/g, '&quot;') : ''}" placeholder="지원 직무" class="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+                <select id="appStage" class="rounded-xl border border-slate-300 px-2.5 py-2 text-xs bg-white">
+                  ${['서류전형', '필기(NCS)', '면접전형', '최종발표'].map((st) => `<option ${edApp?.stage===st?'selected':''}>${st}</option>`).join('')}
+                </select>
+                <select id="appResult" class="rounded-xl border border-slate-300 px-2.5 py-2 text-xs bg-white">
+                  ${['진행중', '합격', '불합격', '보류'].map((rs) => `<option ${edApp?.result===rs?'selected':''}>${rs}</option>`).join('')}
+                </select>
+                <input id="appDate" type="date" value="${edApp?.date || new Date().toISOString().slice(0, 10)}" class="rounded-xl border border-slate-300 px-2.5 py-2 text-xs" />
+                <input id="appMemo" type="text" value="${edApp ? (edApp.memo || '').replace(/"/g, '&quot;') : ''}" placeholder="전형 메모 (필기 일정, 면접 후기 등)" class="sm:col-span-5 rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+                <button type="submit" class="rounded-xl ${edApp ? 'bg-emerald-700 hover:bg-emerald-600' : 'bg-blue-900 hover:bg-blue-800'} text-white text-xs font-semibold py-2">
+                  ${edApp ? '수정 저장' : '지원 등록'}
+                </button>
+              </form>
+              <div class="space-y-2">
+                ${myApps.length === 0 ? '<p class="text-xs text-slate-400">등록된 지원 내역이 없습니다.</p>' : myApps.map((app) => `
+                  <div class="rounded-xl border border-slate-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <span class="font-bold text-slate-900">${app.company}</span>
+                      ${app.role ? `<span class="text-slate-500 ml-1">(${app.role})</span>` : ''}
+                      <span class="ml-2 px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">${app.stage}</span>
+                      <span class="ml-1 px-2 py-0.5 rounded-full font-bold ${app.result==='합격'?'bg-emerald-100 text-emerald-800':app.result==='불합격'?'bg-rose-100 text-rose-700':app.result==='보류'?'bg-amber-100 text-amber-800':'bg-blue-100 text-blue-800'}">${app.result}</span>
+                      ${app.memo ? `<p class="text-slate-500 mt-1">${app.memo}</p>` : ''}
+                    </div>
+                    <div class="flex items-center gap-2 shrink-0">
+                      <span class="text-slate-400">${app.date || ''}</span>
+                      <button type="button" onclick="startEditApp('${app.id}')" class="text-blue-700 font-semibold">수정</button>
+                      <button type="button" onclick="deleteApp('${app.id}')" class="text-rose-600 font-semibold">삭제</button>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+
+            <!-- 실제 채용공고 (선생님 등록) -->
+            <div class="space-y-3">
+              <div class="bg-blue-50 border border-blue-200 rounded-2xl p-4 space-y-2">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <p class="text-xs sm:text-sm text-blue-950">
+                    <strong>${student.name}</strong> 학생의 전공(<strong>${student.major}</strong>) 및 취득완료 자격증 기준으로 추천 적합도 순 정렬됩니다.
+                  </p>
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <a href="https://job.alio.go.kr/recruit.do" target="_blank" rel="noreferrer" class="text-[11px] font-bold text-white bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded-lg whitespace-nowrap">
+                      잡알리오 실시간 채용 검색 ↗
+                    </a>
+                    <button type="button" onclick="state.showMatchInfo=!state.showMatchInfo;render()" class="text-[11px] font-bold text-blue-700 bg-white border border-blue-200 px-2.5 py-1.5 rounded-lg">
+                      적합도 기준 보기 ${state.showMatchInfo ? '▴' : '▾'}
+                    </button>
+                  </div>
+                </div>
+                ${state.showMatchInfo ? `
+                  <div class="rounded-xl bg-white border border-blue-100 p-3 text-xs text-slate-700 space-y-1">
+                    <p>• <strong>전공 일치:</strong> +45점 (학생 전공과 공기업 선호 전공 키워드 일치)</p>
+                    <p>• <strong>취득완료 자격증:</strong> 개당 +25점, 최대 55점 (준비중 제외)</p>
+                    <p>• <strong>강조 기준:</strong> 45% 이상 파란 테두리 / 70% 이상 초록 배지</p>
+                  </div>
+                ` : ''}
+              </div>
+
+              ${filteredJobs.length > 0 ? `
+                <div class="space-y-2">
+                  <h2 class="text-sm font-bold text-slate-900">📌 선생님이 등록한 실제 진행 공고 (${filteredJobs.length}건)</h2>
+                  <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    ${filteredJobs.map((job) => {
+                      const bookmarked = (student.bookmarks || []).includes(job.id);
+                      return `
+                        <div class="bg-white rounded-2xl border ${job.match.score>=45?'border-blue-300':'border-slate-200'} p-4 flex flex-col justify-between gap-3">
+                          <div>
+                            <div class="flex items-start justify-between gap-2">
+                              <div>
+                                <div class="flex items-center gap-2 flex-wrap">
+                                  <span class="text-xs font-bold text-blue-700">${job.company}</span>
+                                  <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">실제 공고</span>
+                                  ${job.match.score > 0 ? `<span class="text-[11px] font-bold px-2 py-0.5 rounded-full ${job.match.score>=70?'bg-emerald-100 text-emerald-800':'bg-blue-100 text-blue-800'}">적합도 ${job.match.score}%</span>` : ''}
+                                </div>
+                                <h3 class="text-sm font-bold text-slate-900 mt-1">${job.title}</h3>
+                              </div>
+                              <button type="button" onclick="toggleBookmark('${job.id}')" class="px-2.5 py-1 rounded-lg border text-xs font-semibold ${bookmarked?'bg-amber-50 border-amber-300 text-amber-700':'border-slate-200 text-slate-400'}">
+                                ${bookmarked ? '관심★' : '관심☆'}
+                              </button>
+                            </div>
+                            <p class="text-xs text-slate-500 mt-1.5">지역: ${job.region} · 마감: ${job.deadline || '홈페이지 확인'}</p>
+                            ${(job.match.matchedMajors.length > 0 || job.match.matchedCerts.length > 0) ? `
+                              <p class="text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-100 rounded-lg px-2.5 py-1 mt-2">
+                                매칭 근거: ${[...job.match.matchedMajors, ...job.match.matchedCerts].join(', ')}
+                              </p>
+                            ` : ''}
+                          </div>
+                          <a href="${job.url}" target="_blank" rel="noreferrer" class="text-xs font-semibold text-blue-700 hover:underline">공식 채용페이지 바로가기 ↗</a>
+                        </div>
+                      `;
+                    }).join('')}
+                  </div>
+                </div>
+              ` : ''}
+
+              <!-- 기계 / 전기·전자 분야 고졸채용 주요 공기업 리스트 -->
+              <div class="space-y-2 pt-2">
+                <h2 class="text-sm font-bold text-slate-900">🏭 기계 · 전기·전자 분야 고졸채용 주요 공기업 리스트</h2>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  ${corpDirectory.map((job) => {
+                    const bookmarked = (student.bookmarks || []).includes(job.id);
+                    return `
+                      <div class="bg-white rounded-2xl border ${job.match.score>=45?'border-blue-300':'border-slate-200'} p-4 flex flex-col justify-between gap-3">
+                        <div>
+                          <div class="flex items-start justify-between gap-2">
+                            <div>
+                              <div class="flex items-center gap-2 flex-wrap">
+                                <span class="text-xs font-bold text-blue-800">${job.company}</span>
+                                <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">${job.category}</span>
+                                ${job.match.score > 0 ? `<span class="text-[11px] font-bold px-2 py-0.5 rounded-full ${job.match.score>=70?'bg-emerald-100 text-emerald-800':'bg-blue-100 text-blue-800'}">적합도 ${job.match.score}%</span>` : ''}
+                              </div>
+                              <h3 class="text-sm font-bold text-slate-900 mt-1">주요 채용직무: ${job.title}</h3>
+                            </div>
+                            <button type="button" onclick="toggleBookmark('${job.id}')" class="px-2.5 py-1 rounded-lg border text-xs font-semibold ${bookmarked?'bg-amber-50 border-amber-300 text-amber-700':'border-slate-200 text-slate-400'}">
+                              ${bookmarked ? '관심★' : '관심☆'}
+                            </button>
+                          </div>
+                          <p class="text-xs text-slate-500 mt-1.5">권역: ${job.region}</p>
+                          <p class="text-[11px] text-slate-600 mt-1">우대 자격증: ${job.certs.join(', ')}</p>
+                          ${(job.match.matchedMajors.length > 0 || job.match.matchedCerts.length > 0) ? `
+                            <p class="text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-100 rounded-lg px-2.5 py-1 mt-2">
+                              매칭 근거: ${[...job.match.matchedMajors, ...job.match.matchedCerts].join(', ')}
+                            </p>
+                          ` : ''}
+                        </div>
+                        <a href="${job.url}" target="_blank" rel="noreferrer" class="text-xs font-semibold text-blue-700 hover:underline">공식 채용홈페이지 바로가기 ↗</a>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              </div>
+            </div>
+          </div>`;
+      }
+
+      // 2. 관리자 센터
+      if (state.activeTab === 'admin' && state.currentUser.role === 'admin') {
+        const selectedStu = state.store.students.find((x) => x.key === state.selectedStudentKey) || null;
+        contentHtml = `
+          <div class="space-y-5">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="flex gap-2 flex-wrap">
+                <button type="button" onclick="state.adminSubTab='students';render()" class="px-4 py-2 rounded-xl text-xs font-semibold ${state.adminSubTab==='students'?'bg-slate-900 text-white':'bg-white border border-slate-200 text-slate-700'}">학생 현황 · 피드백</button>
+                <button type="button" onclick="state.adminSubTab='logs';render()" class="px-4 py-2 rounded-xl text-xs font-semibold ${state.adminSubTab==='logs'?'bg-slate-900 text-white':'bg-white border border-slate-200 text-slate-700'}">일일학습 확인 (${state.store.dailyLogs.length})</button>
+                <button type="button" onclick="state.adminSubTab='apps';render()" class="px-4 py-2 rounded-xl text-xs font-semibold ${state.adminSubTab==='apps'?'bg-slate-900 text-white':'bg-white border border-slate-200 text-slate-700'}">지원현황 관리 (${(state.store.applications || []).length})</button>
+                <button type="button" onclick="state.adminSubTab='jobs';render()" class="px-4 py-2 rounded-xl text-xs font-semibold ${state.adminSubTab==='jobs'?'bg-slate-900 text-white':'bg-white border border-slate-200 text-slate-700'}">채용공고 관리 (${(state.store.jobs || []).length})</button>
+                <button type="button" onclick="state.adminSubTab='notices';render()" class="px-4 py-2 rounded-xl text-xs font-semibold ${state.adminSubTab==='notices'?'bg-slate-900 text-white':'bg-white border border-slate-200 text-slate-700'}">공지 관리</button>
+              </div>
+              <div class="flex gap-2 flex-wrap">
+                <button type="button" onclick="window.__cloudSync && window.__cloudSync.forceUpload()" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm">☁ 클라우드 업로드</button>
+                <label class="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold cursor-pointer">
+                  학생 파일 합치기
+                  <input type="file" accept=".json,application/json" onchange="mergeStudentJSON(event)" class="hidden" />
+                </label>
+                <button type="button" onclick="exportBackupJSON()" class="px-3.5 py-2 rounded-xl bg-blue-900 hover:bg-blue-800 text-white text-xs font-semibold">백업(JSON)</button>
+                <label class="px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer">
+                  복원(JSON)
+                  <input type="file" accept=".json,application/json" onchange="importBackupJSON(event)" class="hidden" />
+                </label>
+                <button type="button" onclick="exportCSV()" class="px-3.5 py-2 rounded-xl bg-emerald-700 text-white text-xs font-semibold">CSV 내보내기</button>
+              </div>
+            </div>
+
+            ${state.adminSubTab === 'students' ? `
+              <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+                <div class="lg:col-span-2 bg-white rounded-2xl border border-slate-200 overflow-x-auto">
+                  <table class="w-full text-xs text-left">
+                    <thead class="bg-slate-50 border-b border-slate-200 text-slate-600">
+                      <tr>
+                        <th class="p-3">학생</th>
+                        <th class="p-3">아이디</th>
+                        <th class="p-3">응시</th>
+                        <th class="p-3">최근 정답률</th>
+                        <th class="p-3">자격증/자소서</th>
+                        <th class="p-3">관리</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${state.store.students.length === 0 ? `
+                        <tr>
+                          <td colspan="6" class="p-6 text-center text-slate-400">아직 등록된 학생이 없습니다.</td>
+                        </tr>
+                      ` : state.store.students.map((s) => {
+                        const last = (s.attempts || [])[s.attempts.length - 1];
+                        return `
+                          <tr class="border-b border-slate-100 hover:bg-slate-50">
+                            <td class="p-3 font-semibold text-slate-800">${s.name}<span class="block text-[10px] font-normal text-slate-400">${s.major || ''}</span></td>
+                            <td class="p-3 font-mono text-xs text-blue-800 font-semibold">${s.uniqueId || '-'}</td>
+                            <td class="p-3">${(s.attempts || []).length}회</td>
+                            <td class="p-3 font-bold text-blue-900">${last ? `${last.rate}%` : '-'}</td>
+                            <td class="p-3">${(s.certificates || []).length} / ${(s.essays || []).length}</td>
+                            <td class="p-3">
+                              <div class="flex gap-1.5 flex-wrap">
+                                <button type="button" onclick="state.selectedStudentKey='${s.key}';render()" class="px-2.5 py-1 rounded-lg bg-blue-100 text-blue-800 font-semibold">피드백</button>
+                                <button type="button" onclick="resetStudentPin('${s.key}')" class="px-2 py-1 rounded-lg bg-slate-100 text-slate-600 font-semibold hover:bg-slate-200">PW 초기화</button>
+                                <button type="button" onclick="deleteStudent('${s.key}')" class="px-2 py-1 rounded-lg bg-rose-50 text-rose-600 font-semibold hover:bg-rose-100">강제탈퇴</button>
+                              </div>
+                            </td>
+                          </tr>
+                        `;
+                      }).join('')}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div class="bg-white rounded-2xl border border-slate-200 p-4 space-y-3 h-fit">
+                  <h3 class="text-sm font-bold text-slate-800">개별 학생 피드백 작성</h3>
+                  ${selectedStu ? `
+                    <p class="text-xs text-slate-500">선택됨: <strong class="text-slate-800">${selectedStu.name}</strong> (${selectedStu.uniqueId || '-'})</p>
+                    <textarea id="teacherFeedbackTextarea" rows="5" class="w-full rounded-xl border border-slate-300 p-3 text-xs" placeholder="학생에게 전달할 맞춤 피드백을 입력하세요.">${selectedStu.teacherFeedback || ''}</textarea>
+                    <button type="button" onclick="saveTeacherFeedback()" class="w-full py-2.5 rounded-xl bg-blue-900 text-white text-xs font-semibold">피드백 저장</button>
+                  ` : '<p class="text-xs text-slate-400">왼쪽 표에서 학생의 [피드백] 버튼을 눌러 선택하세요.</p>'}
+                </div>
+              </div>
+            ` : ''}
+
+            ${state.adminSubTab === 'logs' ? `
+              <div class="space-y-4">
+                <div class="bg-white rounded-2xl border border-slate-200 p-4 flex flex-col sm:flex-row gap-2">
+                  <input
+                    id="adminLogSearchInput"
+                    type="text"
+                    value="${(state.logFilterName || '').replace(/"/g, '&quot;')}"
+                    oninput="updateAdminLogFilter(this.value)"
+                    placeholder="학생 이름 또는 영역(예: 한능검, 자격증) 검색..."
+                    class="flex-1 rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                  <input
+                    type="date"
+                    value="${state.logFilterDate || ''}"
+                    onchange="state.logFilterDate=this.value;document.getElementById('adminLogsList').innerHTML=renderAdminLogsListHtml();"
+                    class="rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white"
+                  />
+                  <select
+                    onchange="state.logFilterStatus=this.value;document.getElementById('adminLogsList').innerHTML=renderAdminLogsListHtml();"
+                    class="rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white"
+                  >
+                    <option value="전체" ${(state.logFilterStatus || '전체') === '전체' ? 'selected' : ''}>전체 상태</option>
+                    <option value="대기" ${state.logFilterStatus === '대기' ? 'selected' : ''}>확인 대기</option>
+                    <option value="완료" ${state.logFilterStatus === '완료' ? 'selected' : ''}>확인 완료</option>
+                  </select>
+                  <button
+                    type="button"
+                    onclick="state.logFilterName='';state.logFilterDate='';state.logFilterStatus='전체';render();"
+                    class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold whitespace-nowrap"
+                  >
+                    초기화
+                  </button>
+                </div>
+                <div id="adminLogsList" class="space-y-4">
+                  ${renderAdminLogsListHtml()}
+                </div>
+              </div>
+            ` : ''}
+
+            ${state.adminSubTab === 'apps' ? (() => {
+              const fRes = state.adminAppFilterResult || '전체';
+              return `
+                <div class="space-y-4">
+                  <div class="bg-white rounded-2xl border border-blue-200 p-4 space-y-3">
+                    <h3 class="text-sm font-extrabold text-blue-950">➕ 관리자 지원 내역 추가 (학생별·단계별 다중 등록)</h3>
+                    <form onsubmit="adminAddApp(event)" class="grid grid-cols-1 sm:grid-cols-6 gap-2 text-xs">
+                      <select id="admNewAppStudent" required class="rounded-xl border border-slate-300 bg-white px-2.5 py-2">
+                        <option value="">학생 선택</option>
+                        ${state.store.students.map((s) => `<option value="${s.key}">${s.name} (${s.uniqueId || '-'})</option>`).join('')}
+                      </select>
+                      <input id="admNewAppCompany" type="text" required placeholder="지원 기업명" class="rounded-xl border border-slate-300 px-3 py-2" />
+                      <input id="admNewAppRole" type="text" placeholder="지원 직무" class="rounded-xl border border-slate-300 px-3 py-2" />
+                      <select id="admNewAppStage" class="rounded-xl border border-slate-300 bg-white px-2.5 py-2">
+                        ${['서류전형', '필기(NCS)', '면접전형', '최종발표'].map((st) => `<option>${st}</option>`).join('')}
+                      </select>
+                      <select id="admNewAppResult" class="rounded-xl border border-slate-300 bg-white px-2.5 py-2">
+                        ${['진행중', '합격', '불합격', '보류'].map((rs) => `<option>${rs}</option>`).join('')}
+                      </select>
+                      <input id="admNewAppDate" type="date" value="${new Date().toISOString().slice(0, 10)}" class="rounded-xl border border-slate-300 px-2.5 py-2" />
+                      <input id="admNewAppMemo" type="text" placeholder="전형 메모 (필기 일정, 면접 후기 등)" class="sm:col-span-5 rounded-xl border border-slate-300 px-3 py-2" />
+                      <button type="submit" class="rounded-xl bg-blue-900 hover:bg-blue-800 text-white font-bold py-2">단계별 추가</button>
+                    </form>
+                  </div>
+                  <div class="flex flex-col sm:flex-row gap-2">
+                    <input type="text" value="${(state.adminAppFilterName || '').replace(/"/g, '&quot;')}" oninput="updateAdminAppFilter(this.value)" placeholder="학생명, 지원 기업명, 직무 검색..." class="flex-1 rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-blue-600" />
+                    <select onchange="state.adminAppFilterResult=this.value;document.getElementById('adminAppsList').innerHTML=renderAdminAppsListHtml();" class="rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white">
+                      <option value="전체" ${fRes==='전체'?'selected':''}>전체 결과</option>
+                      <option value="진행중" ${fRes==='진행중'?'selected':''}>진행중</option>
+                      <option value="합격" ${fRes==='합격'?'selected':''}>합격</option>
+                      <option value="불합격" ${fRes==='불합격'?'selected':''}>불합격</option>
+                      <option value="보류" ${fRes==='보류'?'selected':''}>보류</option>
+                    </select>
+                  </div>
+                  <div id="adminAppsList" class="space-y-4">
+                    ${renderAdminAppsListHtml()}
+                  </div>
+                </div>
+              `;
+            })() : ''}
+
+            ${state.adminSubTab === 'jobs' ? (() => {
+              const edJob = state.editingJobId ? (state.store.jobs || []).find((j) => j.id === state.editingJobId) : null;
+              const jobsList = Array.isArray(state.store.jobs) ? state.store.jobs : [];
+              return `
+                <div class="space-y-5">
+                  <div class="bg-white rounded-2xl border-2 border-blue-200 p-5 shadow-sm">
+                    <form onsubmit="handleSaveAdminJob(event)" class="space-y-3">
+                      <div class="flex items-center justify-between">
+                        <h3 class="text-sm font-extrabold text-blue-950">${edJob ? '✏️ 채용공고 수정하기' : '📌 새 채용공고 등록'}</h3>
+                        ${edJob ? '<button type="button" onclick="cancelEditJob()" class="text-xs text-slate-500 font-semibold hover:underline">수정 취소</button>' : ''}
+                      </div>
+                      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <input id="admJobCompany" type="text" required value="${edJob ? (edJob.company || '').replace(/"/g, '&quot;') : ''}" placeholder="기관명 (예: 한국전력공사)" class="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+                        <input id="admJobTitle" type="text" required value="${edJob ? (edJob.title || '').replace(/"/g, '&quot;') : ''}" placeholder="공고 제목 (예: 고졸 채용형 인턴)" class="sm:col-span-2 rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+                      </div>
+                      <div class="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                        <input id="admJobCategory" type="text" value="${edJob ? (edJob.category || '').replace(/"/g, '&quot;') : '에너지'}" placeholder="분야 (예: 에너지)" class="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+                        <input id="admJobRegion" type="text" value="${edJob ? (edJob.region || '').replace(/"/g, '&quot;') : '전국'}" placeholder="지역 (예: 전국/나주)" class="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+                        <input id="admJobDeadline" type="date" value="${edJob?.deadline || ''}" class="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+                        <input id="admJobUrl" type="url" value="${edJob ? (edJob.url || '').replace(/"/g, '&quot;') : 'https://job.alio.go.kr/recruit.do'}" placeholder="공고 URL" class="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+                      </div>
+                      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <input id="admJobMajors" type="text" value="${edJob ? (edJob.majors || []).join(', ') : '전기, 전자, 기계'}" placeholder="우대 전공 (쉼표 구분)" class="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+                        <input id="admJobCerts" type="text" value="${edJob ? (edJob.certs || []).join(', ') : '전기기능사, 한국사'}" placeholder="우대 자격증 (쉼표 구분)" class="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+                        <input id="admJobTags" type="text" value="${edJob ? (edJob.tags || []).join(', ') : '고졸전형'}" placeholder="태그 (쉼표 구분)" class="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+                      </div>
+                      <div class="flex justify-end">
+                        <button type="submit" class="px-5 py-2.5 rounded-xl ${edJob ? 'bg-emerald-700 hover:bg-emerald-600' : 'bg-blue-900 hover:bg-blue-800'} text-white text-xs font-bold">
+                          ${edJob ? '수정 내용 저장' : '채용공고 등록'}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+
+                  <div class="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+                    <h3 class="text-sm font-bold text-slate-800">등록된 실제 채용공고 (${jobsList.length}건)</h3>
+                    ${jobsList.length === 0 ? `
+                      <p class="text-xs text-slate-400">등록된 실제 채용공고가 없습니다. 위 양식에서 새 공고를 등록해 주세요.</p>
+                    ` : jobsList.map((job) => `
+                      <div class="rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-start justify-between gap-3">
+                        <div class="space-y-1">
+                          <div class="flex items-center gap-2 flex-wrap">
+                            <span class="text-xs font-bold text-blue-800">${job.company}</span>
+                            <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">${job.category || '기타'}</span>
+                            <span class="text-xs text-slate-400">${job.region || ''} · 마감: ${job.deadline || '상시/확인'}</span>
+                          </div>
+                          <p class="text-sm font-bold text-slate-900">${job.title}</p>
+                          ${job.url ? `<a href="${job.url}" target="_blank" rel="noreferrer" class="text-xs text-blue-700 hover:underline">공고 링크 ↗</a>` : ''}
+                        </div>
+                        <div class="flex items-center gap-2 shrink-0">
+                          <button type="button" onclick="startEditJob('${job.id}')" class="px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 text-xs font-semibold">수정</button>
+                          <button type="button" onclick="deleteAdminJob('${job.id}')" class="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-600 text-xs font-semibold">삭제</button>
+                        </div>
+                      </div>
+                    `).join('')}
+                  </div>
+                </div>
+              `;
+            })() : ''}
+
+            ${state.adminSubTab === 'notices' ? (() => {
+              const edNotice = state.editingNoticeId ? state.store.notices.find((n) => n.id === state.editingNoticeId) : null;
+              const visibleAdmNotices = state.showAllNotices ? state.store.notices : state.store.notices.slice(0, 2);
+              return `
+                <div class="space-y-5">
+                  <div class="bg-white rounded-2xl border-2 border-blue-200 p-5 shadow-sm">
+                    <form onsubmit="handleAddNotice(event)" class="space-y-3">
+                      <div class="flex items-center justify-between">
+                        <h3 class="text-sm font-extrabold text-blue-950">${edNotice ? '✏️ 공지사항 수정하기' : '📢 새 공지사항 작성'}</h3>
+                        ${edNotice ? '<button type="button" onclick="cancelEditNotice()" class="text-xs text-slate-500 font-semibold hover:underline">수정 취소</button>' : ''}
+                      </div>
+                      <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">공지 제목</label>
+                        <input id="noticeTitle" type="text" required value="${edNotice ? edNotice.title.replace(/"/g, '&quot;') : ''}" placeholder="예: 2월 한능검 접수 일정 안내" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600" />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">공지 내용</label>
+                        <textarea id="noticeContent" rows="4" required placeholder="학생들에게 전달할 공지 내용을 입력하세요." class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600">${edNotice ? edNotice.content : ''}</textarea>
+                      </div>
+                      <div class="flex justify-end">
+                        <button type="submit" class="px-5 py-2.5 rounded-xl ${edNotice ? 'bg-emerald-700 hover:bg-emerald-600' : 'bg-blue-900 hover:bg-blue-800'} text-white text-xs sm:text-sm font-bold shadow-sm">
+                          ${edNotice ? '수정 내용 저장' : '공지사항 등록하기'}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+
+                  <div class="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+                    <div class="flex items-center justify-between">
+                      <span class="text-sm font-bold text-slate-800">등록된 공지사항 (${state.store.notices.length}건)</span>
+                      ${state.store.notices.length > 2 ? `
+                        <button type="button" onclick="state.showAllNotices=!state.showAllNotices;render()" class="text-[11px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2.5 py-1 rounded-lg">
+                          ${state.showAllNotices ? '최신 2개만 보기' : `전체보기 (총 ${state.store.notices.length}건)`}
+                        </button>
+                      ` : ''}
+                    </div>
+                    ${visibleAdmNotices.map((n) => `
+                      <div class="rounded-xl border ${state.editingNoticeId===n.id?'border-amber-400 bg-amber-50/40':'border-slate-200'} p-3.5">
+                        <div class="flex justify-between items-start gap-2">
+                          <p class="text-sm font-bold text-slate-900">${n.title}</p>
+                          <div class="flex items-center gap-2 shrink-0">
+                            <span class="text-xs text-slate-400">${n.date}</span>
+                            <button type="button" onclick="startEditNotice('${n.id}')" class="text-xs text-blue-700 font-semibold">수정</button>
+                            <button type="button" onclick="deleteNotice('${n.id}')" class="text-xs text-rose-600 font-semibold">삭제</button>
+                          </div>
+                        </div>
+                        <p class="text-xs text-slate-600 mt-1 whitespace-pre-wrap">${n.content}</p>
+                      </div>
+                    `).join('') || '<p class="text-xs text-slate-400">등록된 공지사항이 없습니다.</p>'}
+                  </div>
+                </div>
+              `;
+            })() : ''}
+          </div>`;
+      }
+
+      // 3. 관리자 자격증·자소서 조회·수정·삭제 탭
+      if (state.activeTab === 'admin_portfolio' && state.currentUser.role === 'admin') {
+        contentHtml = `
+          <div class="space-y-4">
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center gap-3">
+              <div class="flex-1">
+                <h2 class="text-base font-bold text-slate-900">학생별 자격증 · 자기소개서 열람 및 관리</h2>
+                <p class="text-xs text-slate-500 mt-0.5">학생명, 아이디, 전공, 자격증, 자소서 제목·내용으로 실시간 검색할 수 있습니다.</p>
+              </div>
+              <input
+                id="adminPortfolioSearch"
+                type="text"
+                value="${(state.adminPortfolioQuery || '').replace(/"/g, '&quot;')}"
+                oninput="updateAdminPortfolioSearch(this.value)"
+                placeholder="학생명, 전공, 자격증, 자소서 검색..."
+                class="w-full sm:w-72 rounded-xl border border-slate-300 px-3.5 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+            <div id="adminPortfolioList" class="space-y-4">
+              ${renderAdminPortfolioListHtml()}
+            </div>
+          </div>`;
+      }
+
+      // 최종 앱 셸 렌더링
+      root.innerHTML = `
+        <div class="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+          <header class="sticky top-0 z-30 bg-white border-b border-slate-200 px-4 py-3 flex items-center justify-between gap-2">
+            <div>
+              <h1 class="text-sm sm:text-base font-bold text-slate-900 leading-tight">한국과학기술고 공기업반 포털</h1>
+              <p class="text-xs text-slate-500">${state.currentUser.role === 'admin' ? '선생님 관리자 모드' : `${state.currentUser.school} · ${state.currentUser.name} 학생`}</p>
+            </div>
+            <div class="flex items-center gap-2">
+              <span id="syncStatusBadge" class="text-[11px] font-bold px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 whitespace-nowrap">● 연동 연결 중...</span>
+              ${state.currentUser.role === 'student' ? `<button type="button" onclick="exportMyDataJSON()" class="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold whitespace-nowrap">선생님께 제출</button>` : ''}
+              <button type="button" onclick="logout()" class="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-100">로그아웃</button>
+            </div>
+          </header>
+          <nav class="bg-white border-b border-slate-200 px-4 overflow-x-auto">
+            <div class="max-w-6xl mx-auto flex gap-1 py-2">
+              ${navItems.map((item) => `
+                <button type="button" onclick="state.activeTab='${item.id}';render()" class="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap transition ${state.activeTab === item.id ? 'bg-blue-900 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100'}">
+                  ${item.label}
+                </button>
+              `).join('')}
+            </div>
+          </nav>
+          <main class="flex-1 max-w-6xl w-full mx-auto p-4 sm:p-6">
+            ${contentHtml}
+          </main>
+        </div>
+      `;
+      if (typeof window.updateSyncBadge === 'function') window.updateSyncBadge();
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      render();
+      if (typeof window.updateSyncBadge === 'function') window.updateSyncBadge();
+    });
+  </script>
+</body>
+</html>
